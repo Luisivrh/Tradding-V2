@@ -1,7 +1,7 @@
 import os
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import pandas as pd
 import numpy as np
 
@@ -471,6 +471,116 @@ class TradingRulesValidationTest(unittest.TestCase):
             # Slippage = (signal_price - fill_price) * qty = (100.00 - 100.15) * 10 = -$1.50
             self.assertEqual(len(rm.positions["NVDA"]), 1)
             self.assertEqual(rm.positions["NVDA"][0].entry_price, 100.15)
+
+    def test_buy_the_dip_activates_on_extreme_oversold(self):
+        """Verifica que una caída extrema con RSI < 25 y toque de banda inferior activa Buy-The-Dip."""
+        df = self._create_mock_df(count=60, base_price=200.0, trend="down")
+        analyzer = SignalAnalyzer(df, "NVDA", asset_type="normal", source="watchlist")
+        # Simular valores extremos en analyzer.latest
+        latest_dict = dict(analyzer.latest)
+        latest_dict["RSI"] = 15.0
+        latest_dict["Close"] = 125.0
+        latest_dict["BB_Lower"] = 130.0  # Precio bajo la banda
+        latest_dict["Volume"] = 3000000
+        latest_dict["Volume_SMA"] = 1000000
+        latest_dict["Stoch_K"] = 10.0
+        analyzer.latest = pd.Series(latest_dict)
+
+        bonus, meta = analyzer._calculate_buy_the_dip_bonus()
+        self.assertGreaterEqual(bonus, 3.5)
+        self.assertTrue(meta.get("is_buy_the_dip", False))
+
+        score = analyzer._calculate_institutional_score()
+        self.assertGreaterEqual(score, 6.8)
+        self.assertTrue(analyzer.score.get("is_buy_the_dip", False))
+
+    def test_speculative_allowed_in_bearish_regime_if_high_score(self):
+        """Verifica que penny/warrants con score >= 8.0 se aprueben en régimen bajista con regime_bearish=True."""
+        from unittest.mock import MagicMock
+        from main import TradingBot
+
+        bot = TradingBot(dry_run=True)
+        bot.ai_analyzer.enabled = False
+        bot.data_fetcher.get_market_regime = MagicMock(return_value={
+            "is_bullish": False,
+            "benchmark": "SPY",
+            "price": 700.0,
+            "sma": 730.0,
+            "distance_pct": -0.04
+        })
+
+        opps = [
+            {"symbol": "VIVS", "signal_type": "BUY", "score": 10.0, "current_price": 0.27, "details": {"asset_type": "penny", "source": "speculative"}}
+        ]
+        validated = bot.validate_signals_with_context(opps)
+        self.assertEqual(len(validated), 1)
+        self.assertEqual(validated[0]["symbol"], "VIVS")
+        self.assertTrue(validated[0]["details"].get("regime_bearish", False))
+
+    def test_speculative_rejected_in_bearish_regime_if_low_score(self):
+        """Verifica que penny/warrants con score < 8.0 se rechacen en régimen bajista."""
+        from unittest.mock import MagicMock
+        from main import TradingBot
+
+        bot = TradingBot(dry_run=True)
+        bot.ai_analyzer.enabled = False
+        bot.data_fetcher.get_market_regime = MagicMock(return_value={
+            "is_bullish": False,
+            "benchmark": "SPY",
+            "price": 700.0,
+            "sma": 730.0,
+            "distance_pct": -0.04
+        })
+
+        opps = [
+            {"symbol": "TRASH", "signal_type": "BUY", "score": 7.2, "current_price": 0.50, "details": {"asset_type": "penny", "source": "speculative"}}
+        ]
+        validated = bot.validate_signals_with_context(opps)
+        self.assertEqual(len(validated), 0)
+
+    def test_buy_the_dip_allowed_in_bearish_regime(self):
+        """Verifica que activos institucionales con Buy-The-Dip y score >= 8.0 se aprueben en régimen bajista."""
+        from unittest.mock import MagicMock
+        from main import TradingBot
+
+        bot = TradingBot(dry_run=True)
+        bot.ai_analyzer.enabled = False
+        bot.data_fetcher.get_market_regime = MagicMock(return_value={
+            "is_bullish": False,
+            "benchmark": "SPY",
+            "price": 700.0,
+            "sma": 730.0,
+            "distance_pct": -0.04
+        })
+
+        opps = [
+            {"symbol": "NVDA", "signal_type": "BUY", "score": 8.2, "current_price": 127.0, "details": {"asset_type": "normal", "is_buy_the_dip": True}}
+        ]
+        validated = bot.validate_signals_with_context(opps)
+        self.assertEqual(len(validated), 1)
+        self.assertEqual(validated[0]["symbol"], "NVDA")
+        self.assertTrue(validated[0]["details"].get("regime_bearish", False))
+
+    def test_bearish_position_size_mult_halves_capital(self):
+        """Verifica que size_mult=0.5 reduzca a la mitad la posición asignada."""
+        rm = RiskManager(starting_capital=50000.0, in_memory=True)
+        normal_shares = rm._calculate_position_size(entry_price=100.0, atr=5.0, asset_type="normal", size_mult=1.0)
+        defensive_shares = rm._calculate_position_size(entry_price=100.0, atr=5.0, asset_type="normal", size_mult=0.5)
+        self.assertAlmostEqual(defensive_shares, normal_shares * 0.5, delta=0.01)
+
+    def test_scheduler_adaptive_early_close(self):
+        """Verifica que el scheduler ejecute escaneo de acciones en un cierre anticipado a las 13:00 NY."""
+        from scheduler import decide_tasks
+        from zoneinfo import ZoneInfo
+
+        tz_ny = ZoneInfo("America/New_York")
+        early_close_ny = datetime(2026, 11, 27, 13, 0, tzinfo=tz_ny)
+        early_close_utc = early_close_ny.astimezone(timezone.utc)
+        now_ny = datetime(2026, 11, 27, 12, 45, tzinfo=tz_ny)
+        now_utc = now_ny.astimezone(timezone.utc)
+
+        tasks = decide_tasks(now_utc=now_utc, market_open=True, next_close=early_close_utc, state={})
+        self.assertTrue(tasks["stocks_scan"])
 
 
 if __name__ == "__main__":

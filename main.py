@@ -19,6 +19,7 @@ import logging
 import argparse
 import sys
 import math
+import traceback
 from datetime import datetime
 from typing import Dict, List, Optional, Set
 import json
@@ -489,11 +490,23 @@ class TradingBot:
                 atype = opp.get("details", {}).get("asset_type", "normal")
                 if atype not in ["crypto", "forex"]:
                     if not market_regime.get("is_bullish", True) and not MARKET_REGIME_CONFIG.get("allow_stocks_if_bearish", False):
-                        is_valid = False
-                        b_sym = market_regime.get("benchmark", "SPY")
-                        b_p = market_regime.get("price", 0.0)
-                        b_sma = market_regime.get("sma", 0.0)
-                        reasons.append(f"Régimen de Mercado Bajista ({b_sym} ${b_p:.2f} < SMA{sma_p} ${b_sma:.2f})")
+                        allow_spec = is_spec and MARKET_REGIME_CONFIG.get("allow_speculative_if_bearish", True)
+                        allow_dip = opp.get("details", {}).get("is_buy_the_dip", False) and MARKET_REGIME_CONFIG.get("allow_buy_the_dip_if_bearish", True)
+                        bearish_min_score = MARKET_REGIME_CONFIG.get("bearish_min_score", 8.0)
+
+                        if allow_spec or allow_dip:
+                            if opp["score"] < bearish_min_score:
+                                is_valid = False
+                                tipo = "especulativa" if allow_spec else "Buy-The-Dip sobreventa"
+                                reasons.append(f"Régimen Bajista exige Score >= {bearish_min_score:.1f} para {tipo} (obtenido: {opp['score']:.1f})")
+                            else:
+                                opp["details"]["regime_bearish"] = True
+                        else:
+                            is_valid = False
+                            b_sym = market_regime.get("benchmark", "SPY")
+                            b_p = market_regime.get("price", 0.0)
+                            b_sma = market_regime.get("sma", 0.0)
+                            reasons.append(f"Régimen de Mercado Bajista ({b_sym} ${b_p:.2f} < SMA{sma_p} ${b_sma:.2f})")
 
                 total_max_positions = sum(RISK_CONFIG.get("max_positions_per_type", {}).values())
                 if len(self.risk_manager.positions) >= total_max_positions:
@@ -675,9 +688,12 @@ class TradingBot:
             try:
                 if signal_type == "BUY":
                     rules = MICROSTRUCTURE_CONFIG.get(asset_type, MICROSTRUCTURE_CONFIG["normal"])
-                    if spread_pct > rules["max_spread_pct"]:
+                    
+                    # En mercado bajista, aplicar filtro de spread defensivo si está marcado
+                    max_allowed_spread = MARKET_REGIME_CONFIG.get("bearish_max_spread_pct", 0.02) if details.get("regime_bearish") else rules["max_spread_pct"]
+                    if spread_pct > max_allowed_spread:
                         self.daily_stats["rej_spread"] += 1
-                        logger.warning(f"Rechazado por spread excesivo: {symbol} ({spread_pct*100:.2f}%)")
+                        logger.warning(f"Rechazado por spread excesivo: {symbol} ({spread_pct*100:.2f}% > {max_allowed_spread*100:.2f}%)")
                         continue
                         
                     if details.get("is_calibration"):
@@ -698,13 +714,16 @@ class TradingBot:
                         continue
 
                     safe_atr = atr if atr > 0 else execution_price * 0.05
-                    qty_to_buy = self.risk_manager._calculate_position_size(execution_price, safe_atr, asset_type, is_forex)
+                    size_mult = MARKET_REGIME_CONFIG.get("bearish_position_size_mult", 0.5) if details.get("regime_bearish") else 1.0
+                    qty_to_buy = self.risk_manager._calculate_position_size(execution_price, safe_atr, asset_type, is_forex, size_mult=size_mult)
                     if qty_to_buy <= 0:
                         continue
 
                     qty_final = float(qty_to_buy) if is_crypto else float(math.floor(qty_to_buy))
                     if qty_final < (0.0001 if is_crypto else 1.0):
                         continue
+
+                    trade_reason = "BUY_THE_DIP" if details.get("is_buy_the_dip") else ("SEÑAL_DEFENSIVA_BAJISTA" if details.get("regime_bearish") else "SEÑAL_TÉCNICA")
 
                     limit_price_to_send = round_order_price(execution_price, is_crypto=is_crypto)
 
@@ -764,7 +783,7 @@ class TradingBot:
                                     score=score,
                                     atr=atr,
                                     spread=spread_pct,
-                                    reason="SEÑAL_TÉCNICA",
+                                    reason=trade_reason,
                                     is_real=True
                                 )
                             else:
@@ -777,7 +796,7 @@ class TradingBot:
                                     limit_price=limit_price_to_send,
                                     asset_type=asset_type,
                                     signal_price=execution_price,
-                                    details={"atr": atr, "spread": spread_pct, "score": score, "reason": "SEÑAL_TÉCNICA"}
+                                    details={"atr": atr, "spread": spread_pct, "score": score, "reason": trade_reason}
                                 )
                                 executed_trades.append({
                                     "timestamp": datetime.now(),
@@ -820,7 +839,7 @@ class TradingBot:
                                     score=score,
                                     atr=atr,
                                     spread=spread_pct,
-                                    reason="SEÑAL_TÉCNICA",
+                                    reason=trade_reason,
                                     is_real=False
                                 )
                 
@@ -1485,8 +1504,50 @@ Ejemplos:
     except KeyboardInterrupt:
         logger.info("\n⏹️  Bot detenido por el usuario")
     except Exception as e:
-        logger.error(f"Error: {e}", exc_info=True)
+        tb_str = traceback.format_exc()
+        logger.error(f"Error fatal en ejecución: {e}", exc_info=True)
+        try:
+            notifier = TelegramNotifier()
+            mode_str = getattr(args, "mode", "desconocido")
+            notifier.send_fatal_error(
+                context=f"Ejecución detenida en modo '{mode_str}' ({' '.join(sys.argv)})",
+                error_msg=str(e),
+                traceback_str=tb_str
+            )
+        except Exception as tel_err:
+            logger.error(f"No se pudo enviar alerta de Telegram: {tel_err}")
         sys.exit(1)
+
+
+def _install_global_excepthook():
+    """Instala un gancho global para notificar cualquier excepción no capturada vía Telegram."""
+    original_hook = sys.excepthook
+
+    def excepthook_handler(exc_type, exc_value, exc_traceback):
+        if issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
+            original_hook(exc_type, exc_value, exc_traceback)
+            return
+
+        tb_str = "".join(traceback.format_exception(exc_type, exc_value, exc_traceback))
+        logger.error(f"Excepción fatal no capturada: {exc_value}", exc_info=(exc_type, exc_value, exc_traceback))
+
+        try:
+            notifier = TelegramNotifier()
+            cmd_info = " ".join(sys.argv)
+            notifier.send_fatal_error(
+                context=f"Excepción no capturada al ejecutar: {cmd_info}",
+                error_msg=str(exc_value),
+                traceback_str=tb_str
+            )
+        except Exception as tel_err:
+            logger.error(f"No se pudo enviar alerta de Telegram desde excepthook: {tel_err}")
+
+        original_hook(exc_type, exc_value, exc_traceback)
+
+    sys.excepthook = excepthook_handler
+
+
+_install_global_excepthook()
 
 
 if __name__ == "__main__":

@@ -50,9 +50,13 @@ def decide_tasks(now_utc: datetime, market_open: bool, next_close: Optional[date
     if next_close is not None:
         minutes_to_close = (next_close - now_utc).total_seconds() / 60.0
 
+    # Detección adaptativa de cierre anticipado (ej. Black Friday a las 13:00 NY)
+    # Si faltan entre min_before_close y 25 minutos para el cierre real, activa el escaneo
+    is_near_close = minutes_to_close is not None and (min_before_close <= minutes_to_close <= 25.0)
+
     stocks_scan = (
         market_open
-        and now_ny.time() >= scan_time
+        and (now_ny.time() >= scan_time or is_near_close)
         and state.get("stocks_scan_date") != today_ny
         and (minutes_to_close is None or minutes_to_close >= min_before_close)
     )

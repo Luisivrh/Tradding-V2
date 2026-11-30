@@ -1,6 +1,8 @@
+import html
 import requests
 import logging
 from datetime import datetime
+from typing import Optional
 from config import TELEGRAM_TOKEN, TELEGRAM_CHAT_ID
 
 logger = logging.getLogger(__name__)
@@ -34,19 +36,53 @@ class TelegramNotifier:
                 return True
             else:
                 logger.error(f"Error enviando Telegram: {response.text}")
+                # Fallback: reintentar en texto plano si Telegram rechazó entidades HTML
+                if "parse" in response.text.lower():
+                    payload.pop("parse_mode", None)
+                    res_fallback = requests.post(url, json=payload, timeout=10)
+                    return res_fallback.status_code == 200
                 return False
         except Exception as e:
             logger.error(f"Excepción en Telegram API: {e}")
             return False
 
-    def send_error(self, context: str, error_msg: str):
+    def send_error(self, context: str, error_msg: str, traceback_str: Optional[str] = None) -> bool:
         """Envía una alerta de error crítico (API fallida, rechazo de broker)."""
+        safe_ctx = html.escape(str(context))
+        safe_err = html.escape(str(error_msg))
         msg = (
             f"⚠️ <b>ERROR CRÍTICO EN EL SISTEMA</b> ⚠️\n\n"
-            f"<b>Contexto:</b> {context}\n"
-            f"<b>Detalle:</b>\n<code>{error_msg}</code>"
+            f"<b>Contexto:</b> {safe_ctx}\n"
+            f"<b>Detalle:</b>\n<code>{safe_err}</code>"
         )
-        self.send_message(msg)
+        if traceback_str:
+            clean_tb = str(traceback_str).strip()
+            if len(clean_tb) > 2500:
+                clean_tb = "... [inicio recortado] ...\n" + clean_tb[-2500:]
+            safe_tb = html.escape(clean_tb)
+            msg += f"\n\n<b>Traceback:</b>\n<pre>{safe_tb}</pre>"
+        return self.send_message(msg)
+
+    def send_fatal_error(self, context: str, error_msg: str, traceback_str: Optional[str] = None) -> bool:
+        """Envía una alerta inmediata cuando una excepción no controlada detiene la ejecución del bot."""
+        safe_ctx = html.escape(str(context))
+        safe_err = html.escape(str(error_msg))
+        hora = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+        msg = (
+            f"🚨 <b>EJECUCIÓN DEL BOT DETENIDA</b> 🚨\n\n"
+            f"<b>Hora:</b> {hora}\n"
+            f"<b>Contexto:</b> {safe_ctx}\n"
+            f"<b>Error:</b> <code>{safe_err}</code>"
+        )
+        if traceback_str:
+            clean_tb = str(traceback_str).strip()
+            if len(clean_tb) > 2500:
+                clean_tb = "... [inicio recortado] ...\n" + clean_tb[-2500:]
+            safe_tb = html.escape(clean_tb)
+            msg += f"\n\n<b>Traceback:</b>\n<pre>{safe_tb}</pre>"
+
+        return self.send_message(msg)
 
     def send_buy_alert(self, symbol: str, asset_type: str, price: float, qty: float, cost: float, score: float, atr: float, spread: float, reason: str, is_real: bool):
         """Formatea y envía una alerta de COMPRA detallada."""

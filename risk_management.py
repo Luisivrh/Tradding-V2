@@ -363,10 +363,11 @@ class RiskManager:
         if current_val >= self.starting_capital: return 0.0
         return (self.starting_capital - current_val) / self.starting_capital
 
-    def _calculate_position_size(self, entry_price: float, atr: float, asset_type: str, is_forex: bool = False) -> float:
+    def _calculate_position_size(self, entry_price: float, atr: float, asset_type: str, is_forex: bool = False, size_mult: float = 1.0) -> float:
         """
         Calcula el tamaño dinámico usando ATR y Límites de Categoría.
         Esto previene destrozar la cuenta con un Warrant de 10% del portafolio.
+        Soporta size_mult para operar a tamaño reducido en modo defensivo.
         """
         total_value = self.get_total_portfolio_value(is_forex)
         rules = MICROSTRUCTURE_CONFIG[asset_type]
@@ -394,6 +395,10 @@ class RiskManager:
         if asset_type in ["warrant", "penny"]:
             max_spec_dollars = RISK_CONFIG.get("max_speculative_dollars", 500.0)
             final_capital = min(final_capital, max_spec_dollars)
+
+        # Ajuste de tamaño defensivo (ej. 50% en régimen bajista)
+        if size_mult > 0 and size_mult != 1.0:
+            final_capital = final_capital * size_mult
 
         # Validar capital líquido real
         available_cash = self.forex_capital if is_forex else self.current_capital

@@ -346,38 +346,101 @@ class SignalAnalyzer:
             "volume_ratio": volume_ratio,
             "total": score_base
         }
-        
+
         return float(score_base)
 
+    def _calculate_buy_the_dip_bonus(self) -> Tuple[float, dict]:
+        """
+        Detecta rebotes por sobreventa extrema en activos maduros (Buy-The-Dip).
+        Cuando un activo líder o maduro experimenta capitulación o pánico (RSI <= 28 y precio
+        en o bajo la banda inferior de Bollinger), la estrategia seguidora de tendencia
+        castiga las medias móviles. Este módulo reconoce la oportunidad de reversión
+        a la media otorgando una bonificación para permitir la compra en el piso.
+        """
+        dip_cfg = SIGNAL_CONFIG.get("buy_the_dip", {})
+        if not dip_cfg.get("enabled", True):
+            return 0.0, {}
+
+        price = self.latest["Close"]
+        rsi = self.latest.get("RSI", 50.0)
+        bb_lower = self.latest.get("BB_Lower", 0.0)
+        volume = self.latest.get("Volume", 0.0)
+        volume_sma = self.latest.get("Volume_SMA", 0.0)
+        stoch_k = self.latest.get("Stoch_K", 50.0)
+
+        max_rsi = dip_cfg.get("max_rsi", 28.0)
+        bb_tol = dip_cfg.get("bb_tolerance", 1.03)
+
+        # Validar condiciones de sobreventa y contacto con banda inferior
+        if rsi > max_rsi or bb_lower <= 0 or price > (bb_lower * bb_tol):
+            return 0.0, {}
+
+        # 1. Base por nivel de sobreventa (hasta 4.5 pts)
+        if rsi <= 15.0:
+            base_bonus = 4.5  # Caso NVIDIA ($127, RSI 14): capitulación extrema
+        elif rsi <= 20.0:
+            base_bonus = 4.0
+        elif rsi <= 25.0:
+            base_bonus = 3.5
+        else:
+            base_bonus = 2.5
+
+        # 2. Confirmación por volumen de capitulación (pánico vendedor absorbido)
+        vol_bonus = 0.0
+        if volume_sma > 0 and volume > (volume_sma * 1.3):
+            vol_bonus = 0.5
+
+        # 3. Confirmación estocástica de piso (K < 20)
+        stoch_bonus = 0.0
+        if stoch_k < 20.0:
+            stoch_bonus = 0.5
+
+        total_bonus = min(base_bonus + vol_bonus + stoch_bonus, 5.0)
+
+        meta = {
+            "is_buy_the_dip": True,
+            "dip_bonus": round(total_bonus, 2),
+            "dip_rsi": round(float(rsi), 2),
+            "dip_bb_dist_pct": round(float((price - bb_lower) / bb_lower), 4) if bb_lower > 0 else 0.0
+        }
+        return total_bonus, meta
+
     def _calculate_institutional_score(self) -> float:
-        """Lógica institucional madura (SMA200, MACD, etc.)."""
+        """Lógica institucional madura (SMA200, MACD, etc.) con soporte para Buy-The-Dip."""
         trend_score = self._score_trend()
         momentum_score = self._score_momentum()
         support_score = self._score_support_resistance()
         volume_score = self._score_volume()
         multi_tf_score = self._score_multi_timeframe()
-        
+
         # Aplicar pesos
         weights = SIGNAL_CONFIG["weights"]
         total_weight = sum(weights.values())
-        
-        final_score = (
+
+        base_score = (
             (trend_score / 3 * weights["trend"]) +
             (momentum_score / 2 * weights["momentum"]) +
             (support_score / 2 * weights["support_resistance"]) +
             (volume_score / 1 * weights["volume"]) +
             (multi_tf_score / 2 * weights["multi_timeframe"])
         ) / total_weight * 10
-        
+
+        dip_bonus, dip_meta = self._calculate_buy_the_dip_bonus()
+        final_score = min(base_score + dip_bonus, 10.0)
+
         self.score = {
             "type": "institutional",
             "total": final_score,
+            "base_score": base_score,
             "trend": trend_score,
             "momentum": momentum_score,
             "support_resistance": support_score,
             "volume": volume_score,
             "multi_timeframe": multi_tf_score,
         }
+        if dip_bonus > 0:
+            self.score.update(dip_meta)
+
         return float(final_score)
     
     def calculate_signal_score(self) -> float:

@@ -109,6 +109,13 @@ SIGNAL_CONFIG = {
         "support_resistance": 2,  # Bollinger Bands
         "volume": 1,          # Volumen
         "multi_timeframe": 2,  # Validación en multiples timeframes
+    },
+
+    # Configuración de rebotes en sobreventa extrema (Buy The Dip)
+    "buy_the_dip": {
+        "enabled": True,
+        "max_rsi": 28.0,          # Umbral de RSI para calificar sobreventa severa
+        "bb_tolerance": 1.03,     # Margen sobre la banda inferior de Bollinger (+3%)
     }
 }
 
@@ -197,7 +204,12 @@ MARKET_REGIME_CONFIG = {
     "enabled": True,
     "benchmark": "SPY",                  # Índice rector de Wall Street
     "sma_period": 200,                   # Media móvil simple de 200 días
-    "allow_stocks_if_bearish": False,    # Si SPY < SMA200, bloquear compras de acciones
+    "allow_stocks_if_bearish": False,    # Si SPY < SMA200, bloquear compras generales de acciones
+    "allow_speculative_if_bearish": True, # Permitir especulativas con volumen/momentum propio
+    "allow_buy_the_dip_if_bearish": True, # Permitir rebotes institucionales en capitulación extrema
+    "bearish_min_score": 8.0,            # Exigir score >= 8.0 (alta convicción) si SPY < SMA200
+    "bearish_max_spread_pct": 0.02,      # Máximo spread 2.0% en mercado bajista para evitar trampas
+    "bearish_position_size_mult": 0.5,   # Reducir tamaño al 50% en régimen bajista (modo defensivo)
 }
 
 # ==========================================
