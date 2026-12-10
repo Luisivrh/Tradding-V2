@@ -582,6 +582,25 @@ class TradingRulesValidationTest(unittest.TestCase):
         tasks = decide_tasks(now_utc=now_utc, market_open=True, next_close=early_close_utc, state={})
         self.assertTrue(tasks["stocks_scan"])
 
+    def test_execute_order_with_bearish_regime(self):
+        """Verifica que execute_trades use MARKET_REGIME_CONFIG sin fallar por NameError."""
+        from main import TradingBot
+        bot = TradingBot(dry_run=True)
+        opp = {
+            "symbol": "MBX",
+            "signal_type": "BUY",
+            "score": 8.0,
+            "current_price": 20.0,
+            "details": {
+                "asset_type": "normal",
+                "atr": 1.0,
+                "regime_bearish": True
+            }
+        }
+        executed = bot.execute_trades([opp])
+        self.assertEqual(len(executed), 1)
+        self.assertEqual(executed[0]["symbol"], "MBX")
+
 
 if __name__ == "__main__":
     unittest.main()

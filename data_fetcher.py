@@ -14,6 +14,7 @@ import numpy as np
 import logging
 from pathlib import Path
 from datetime import datetime, timedelta
+from typing import Optional, List, Dict, Tuple
 import requests
 import yfinance as yf
 import time
@@ -44,9 +45,9 @@ if TIINGO_API_KEY:
 import pandas_datareader as pdr
 
 # Importaciones de Alpaca
-from alpaca.data.historical import StockHistoricalDataClient
-from alpaca.data.requests import StockBarsRequest
-from alpaca.data.timeframe import TimeFrame
+from alpaca.data.historical import StockHistoricalDataClient, CryptoHistoricalDataClient
+from alpaca.data.requests import StockBarsRequest, CryptoBarsRequest
+from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
 from alpaca.data.enums import DataFeed
 
 # ==========================================
@@ -65,9 +66,16 @@ class DataFetcher:
             self.cache_dir.mkdir(exist_ok=True)
         
         # Inicializar APIs
-        self.binance = ccxt.binance() if ccxt else None
+        binance_config = {}
+        try:
+            import certifi
+            binance_config["cafile"] = certifi.where()
+        except ImportError:
+            pass
+        self.binance = ccxt.binance(binance_config) if ccxt else None
         
         self.alpaca_client = None
+        self.crypto_client = None
         if BROKERS_CONFIG["alpaca"]["api_key"]:
             try:
                 self.alpaca_client = StockHistoricalDataClient(
@@ -76,6 +84,13 @@ class DataFetcher:
                 )
             except Exception as e:
                 logger.error(f"Error inicializando cliente de datos de Alpaca: {e}")
+            try:
+                self.crypto_client = CryptoHistoricalDataClient(
+                    api_key=BROKERS_CONFIG["alpaca"]["api_key"],
+                    secret_key=BROKERS_CONFIG["alpaca"]["secret_key"]
+                )
+            except Exception as e_c:
+                logger.warning(f"Error inicializando cliente de datos cripto de Alpaca: {e_c}")
         
         # Limpieza automática del caché viejo
         if self.cache_enabled:
@@ -98,84 +113,209 @@ class DataFetcher:
         except Exception as e:
             logger.error(f"Error durante limpieza de caché: {e}")
     
-    def _get_cache_path(self, symbol: str) -> Path:
-        """Ruta del archivo de caché."""
+    def _get_cache_path(self, symbol: str, timeframe: str = "1d") -> Path:
+        """Ruta del archivo de caché diferenciada por símbolo y timeframe."""
         safe_symbol = symbol.replace("/", "_").replace("-", "_")
-        return self.cache_dir / f"{safe_symbol}_data.parquet"
+        suffix = f"_{timeframe}" if timeframe != "1d" else ""
+        return self.cache_dir / f"{safe_symbol}{suffix}_data.parquet"
     
-    def _load_from_cache(self, symbol: str) -> pd.DataFrame:
-        """Carga datos del caché si existen."""
+    def _load_from_cache(self, symbol: str, timeframe: str = "1d") -> pd.DataFrame:
+        """Carga datos del caché si existen y están vigentes."""
         if not self.cache_enabled:
             return None
         
-        cache_path = self._get_cache_path(symbol)
+        cache_path = self._get_cache_path(symbol, timeframe=timeframe)
         
         if not cache_path.exists():
             return None
         
         try:
             df = pd.read_parquet(cache_path)
-            # Validar que el caché no sea muy antiguo (menos de 24 horas)
+            # Para 4h el caché vence en 2 horas; para 1d en 24 horas
+            max_age_hours = 2 if timeframe == "4h" else 24
             if 'last_updated' in df.columns:
                 last_update = pd.to_datetime(df['last_updated'].iloc[-1])
-                if datetime.now() - last_update < timedelta(hours=24):
-                    logger.info(f"[CACHE] {symbol} - Datos cargados desde caché")
+                if datetime.now() - last_update < timedelta(hours=max_age_hours):
+                    logger.info(f"[CACHE] {symbol} ({timeframe}) - Datos cargados desde caché")
                     return df.drop(columns=['last_updated'], errors='ignore')
         except Exception as e:
             logger.warning(f"Error al cargar caché de {symbol}: {e}")
         
         return None
     
-    def _save_to_cache(self, symbol: str, df: pd.DataFrame):
+    def _save_to_cache(self, symbol: str, df: pd.DataFrame, timeframe: str = "1d"):
         """Guarda datos en caché."""
         if not self.cache_enabled or df.empty:
             return
         
         try:
-            cache_path = self._get_cache_path(symbol)
+            cache_path = self._get_cache_path(symbol, timeframe=timeframe)
             df['last_updated'] = datetime.now()
             df.to_parquet(cache_path)
         except Exception as e:
             logger.warning(f"Error al guardar caché de {symbol}: {e}")
     
-    def fetch_crypto(self, symbol: str) -> pd.DataFrame:
+    def fetch_crypto(self, symbol: str, timeframe: Optional[str] = None) -> pd.DataFrame:
         """
-        Descarga datos de criptomonedas desde Binance.
-        Symbol format: BTC-USD, ETH-USD, etc.
+        Descarga datos de criptomonedas con arquitectura resiliente de 3 capas:
+        1. Binance (CCXT)
+        2. Alpaca Crypto Historical Data (Fallback primario)
+        3. Yahoo Finance (Fallback secundario)
+        Soporta timeframes como '4h' o '1d' (por defecto según CRYPTO_CONFIG).
         """
+        if timeframe is None:
+            from config import CRYPTO_CONFIG
+            timeframe = CRYPTO_CONFIG.get("timeframe", "4h")
+
         # Intentar caché
-        cached_df = self._load_from_cache(symbol)
+        cached_df = self._load_from_cache(symbol, timeframe=timeframe)
         if cached_df is not None:
             return cached_df
-        
-        if not self.binance:
-            logger.error("CCXT no está instalado. Instala: pip install ccxt")
-            return pd.DataFrame()
-        
+
+        # --- CAPA 1: Binance (CCXT) ---
+        if self.binance:
+            try:
+                logger.info(f"Descargando datos de cripto desde Binance: {symbol} ({timeframe})")
+                market = symbol.replace("-USD", "/USDT")
+                limit = 500 if timeframe == "4h" else self.days_history
+                ohlcv = self.binance.fetch_ohlcv(market, timeframe=timeframe, limit=limit)
+                if ohlcv and len(ohlcv) > 0:
+                    df = pd.DataFrame(
+                        ohlcv,
+                        columns=["Timestamp", "Open", "High", "Low", "Close", "Volume"]
+                    )
+                    df["Date"] = pd.to_datetime(df["Timestamp"], unit="ms")
+                    df = df.set_index("Date")
+                    df = df[["Open", "High", "Low", "Close", "Volume"]].astype(float)
+                    if not df.empty and len(df) > 5:
+                        self._save_to_cache(symbol, df, timeframe=timeframe)
+                        logger.info(f"[OK] {symbol}: {len(df)} velas descargadas (Binance {timeframe})")
+                        return df
+            except Exception as e:
+                logger.warning(f"Aviso descargando {symbol} de Binance: {e}. Intentando fallback...")
+
+        # --- CAPA 2: Alpaca Crypto Historical Data ---
+        if self.crypto_client:
+            try:
+                alpaca_sym = symbol.replace("-USD", "/USD") if "-USD" in symbol else symbol
+                logger.info(f"Descargando datos de cripto desde Alpaca: {alpaca_sym} ({timeframe})")
+                from datetime import timezone
+                if timeframe == "4h":
+                    alpaca_tf = TimeFrame(4, TimeFrameUnit.Hour)
+                    start_dt = datetime.now(timezone.utc) - timedelta(days=90)
+                else:
+                    alpaca_tf = TimeFrame.Day
+                    start_dt = datetime.now(timezone.utc) - timedelta(days=self.days_history)
+
+                req = CryptoBarsRequest(
+                    symbol_or_symbols=alpaca_sym,
+                    timeframe=alpaca_tf,
+                    start=start_dt
+                )
+                bars = self.crypto_client.get_crypto_bars(req)
+                bars_list = bars.data.get(alpaca_sym, []) if hasattr(bars, "data") else getattr(bars, alpaca_sym, [])
+                if bars_list:
+                    records = []
+                    for b in bars_list:
+                        records.append({
+                            "Date": pd.to_datetime(b.timestamp).tz_localize(None),
+                            "Open": float(b.open),
+                            "High": float(b.high),
+                            "Low": float(b.low),
+                            "Close": float(b.close),
+                            "Volume": float(b.volume)
+                        })
+                    df = pd.DataFrame(records).set_index("Date")
+                    df = df[["Open", "High", "Low", "Close", "Volume"]].astype(float)
+                    if not df.empty and len(df) > 5:
+                        self._save_to_cache(symbol, df, timeframe=timeframe)
+                        logger.info(f"[OK] {symbol}: {len(df)} velas descargadas (Alpaca Crypto Fallback)")
+                        return df
+            except Exception as e_alp:
+                logger.warning(f"Aviso descargando {symbol} de Alpaca Crypto: {e_alp}. Probando yfinance...")
+
+        # --- CAPA 3: Yahoo Finance ---
         try:
-            logger.info(f"Descargando datos de cripto: {symbol}")
-            market = symbol.replace("-USD", "/USDT")
-            
-            # Descargar OHLCV
-            ohlcv = self.binance.fetch_ohlcv(market, timeframe='1d', limit=self.days_history)
-            
-            df = pd.DataFrame(
-                ohlcv,
-                columns=["Timestamp", "Open", "High", "Low", "Close", "Volume"]
-            )
-            
-            df["Date"] = pd.to_datetime(df["Timestamp"], unit="ms")
-            df = df.set_index("Date")
-            df = df[["Open", "High", "Low", "Close", "Volume"]].astype(float)
-            
-            self._save_to_cache(symbol, df)
-            logger.info(f"[OK] {symbol}: {len(df)} velas descargadas")
-            
-            return df
-        
+            import yfinance as yf
+            yf_sym = symbol if "-USD" in symbol else f"{symbol}-USD"
+            interval = "1h" if timeframe == "4h" else "1d"
+            period = "60d" if timeframe == "4h" else f"{min(self.days_history, 730)}d"
+            logger.info(f"Descargando datos de cripto desde Yahoo Finance: {yf_sym}")
+            raw_df = yf.download(yf_sym, period=period, interval=interval, progress=False)
+            if not raw_df.empty and len(raw_df) > 5:
+                if isinstance(raw_df.columns, pd.MultiIndex):
+                    raw_df.columns = raw_df.columns.get_level_values(0)
+                raw_df.index = pd.to_datetime(raw_df.index).tz_localize(None)
+                if timeframe == "4h" and interval == "1h":
+                    df = raw_df.resample("4h").agg({
+                        "Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"
+                    }).dropna()
+                else:
+                    df = raw_df[["Open", "High", "Low", "Close", "Volume"]].astype(float)
+
+                if not df.empty and len(df) > 5:
+                    self._save_to_cache(symbol, df, timeframe=timeframe)
+                    logger.info(f"[OK] {symbol}: {len(df)} velas descargadas (Yahoo Finance Fallback)")
+                    return df
+        except Exception as e_yf:
+            logger.error(f"Error descargando {symbol} de Yahoo Finance: {e_yf}")
+
+        logger.error(f"❌ Fallaron todas las fuentes de datos para la criptomoneda: {symbol}")
+        return pd.DataFrame()
+
+    def calculate_relative_strength(
+        self,
+        symbol_df: Optional[pd.DataFrame] = None,
+        symbol: Optional[str] = None,
+        benchmark: str = "SPY",
+        lookback_days: int = 20,
+        is_crypto: bool = False
+    ) -> dict:
+        """
+        Calcula la Fuerza Relativa (Alpha) de un activo frente a su benchmark (SPY para acciones, BTC para cripto).
+        Retorna dict con retorno del activo, retorno del benchmark, alpha y ratio.
+        """
+        try:
+            if symbol_df is None and symbol is not None:
+                symbol_df = self.fetch_crypto(symbol) if is_crypto else self.fetch_stock(symbol)
+
+            if symbol_df is None or symbol_df.empty or len(symbol_df) < lookback_days:
+                return {"valid": False, "alpha": 0.0, "ratio": 1.0, "reason": "Insuficientes datos del activo"}
+
+            if not hasattr(self, "_benchmark_cache"):
+                self._benchmark_cache = {}
+
+            bench_key = (benchmark, is_crypto)
+            if bench_key in self._benchmark_cache:
+                bench_df = self._benchmark_cache[bench_key]
+            else:
+                bench_df = self.fetch_crypto(benchmark, timeframe="1d") if is_crypto else self.fetch_stock(benchmark)
+                if bench_df is not None and not bench_df.empty:
+                    self._benchmark_cache[bench_key] = bench_df
+
+            if bench_df is None or bench_df.empty or len(bench_df) < lookback_days:
+                return {"valid": False, "alpha": 0.0, "ratio": 1.0, "reason": "Insuficientes datos del benchmark"}
+
+            sym_close = symbol_df["Close"].dropna()
+            bench_close = bench_df["Close"].dropna()
+
+            sym_ret = (float(sym_close.iloc[-1]) - float(sym_close.iloc[-lookback_days])) / float(sym_close.iloc[-lookback_days])
+            bench_ret = (float(bench_close.iloc[-1]) - float(bench_close.iloc[-lookback_days])) / float(bench_close.iloc[-lookback_days])
+
+            alpha = sym_ret - bench_ret
+            ratio = (1.0 + sym_ret) / (1.0 + bench_ret) if (1.0 + bench_ret) != 0 else 1.0
+
+            return {
+                "valid": True,
+                "symbol_return": sym_ret,
+                "benchmark_return": bench_ret,
+                "alpha": alpha,
+                "ratio": ratio,
+                "benchmark": benchmark
+            }
         except Exception as e:
-            logger.error(f"Error descargando {symbol}: {e}")
-            return pd.DataFrame()
+            logger.warning(f"Error calculando Fuerza Relativa vs {benchmark}: {e}")
+            return {"valid": False, "alpha": 0.0, "ratio": 1.0, "reason": str(e)}
     
     def fetch_stock(self, symbol: str) -> pd.DataFrame:
         """

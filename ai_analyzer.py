@@ -76,7 +76,10 @@ class AIAnalyzer:
         Obtiene noticias financieras en tiempo real vía Yahoo Finance RSS.
         Gratuito, en vivo, sin límites de cuota y sin requerir API keys externas.
         """
-        clean_sym = symbol.split("-")[0].replace("=X", "")
+        if "-USD" in symbol:
+            clean_sym = symbol
+        else:
+            clean_sym = symbol.split("-")[0].replace("=X", "")
         url = f"https://finance.yahoo.com/rss/headline?s={clean_sym}"
         try:
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -159,6 +162,7 @@ class AIAnalyzer:
         price = technical_details.get("price", 0.0)
         rsi = technical_details.get("rsi", 50.0)
         is_speculative = asset_type in ["warrant", "penny"] or "speculative" in technical_details.get("source", "")
+        is_crypto = asset_type == "crypto" or "-USD" in symbol or "/" in symbol
         is_dip = technical_details.get("is_buy_the_dip", False)
 
         # Resumen técnico seguro para dar contexto a Gemini
@@ -207,6 +211,48 @@ class AIAnalyzer:
                 "reason": "Explicación directa de 1 o 2 oraciones justificando el veredicto."
             }}
             """
+        elif is_crypto:
+            dip_info = (
+                "⚠️ CONDICIÓN ESPECIAL: Setup Buy-The-Dip detectado en criptoactivo (sobreventa extrema en banda inferior)."
+                if is_dip
+                else "Condición: Impulso alcista, consolidación o rebote técnico en criptoactivo."
+            )
+
+            prompt = f"""
+            Eres el Estratega Cuantitativo y Auditor de Riesgos de Criptoactivos de un fondo algorítmico.
+            Tu misión es evaluar la salud técnica/fundamental del protocolo y descartar riesgos catastróficos para comprar este criptoactivo.
+
+            Activo a auditar: {symbol} (Categoría: CRIPTO)
+            Precio actual: ${price:.4f}
+            RSI actual: {rsi:.1f}
+            {dip_info}
+            Datos técnicos: {json.dumps(tech_summary)}
+
+            Noticias / Titulares Web Recientes:
+            {news_text}
+
+            BANDERAS ROJAS CRÍTICAS (VETO OBLIGATORIO):
+            1. ¿Existe un hackeo crítico, exploit de contrato inteligente o compromiso severo de seguridad en la red/protocolo?
+            2. ¿Hay una acción regulatoria destructiva inminente (sanción penal, prohibición gubernamental total o desliste masivo de exchanges)?
+            3. ¿Existe pérdida de paridad (de-peg), riesgo de corrida de liquidez en cascada o insolvencia del custodio principal?
+
+            REGLA DE DECISIÓN:
+            - approved = false (VETO OBLIGATORIO) si detectas CUALQUIERA de las 3 banderas rojas.
+            - approved = true si es volatilidad normal de mercado cripto, corrección cíclica o rebote técnico con red y liquidez operativa activas.
+            - conviction_score: asigna una nota de 1.0 a 10.0 (calificaciones >= 6.5 indican buena convicción).
+            - is_transitory_dip: true si la caída o nivel actual representa una sobreventa atractiva para rebote; false si está en caída libre estructural.
+
+            Debes responder EXCLUSIVAMENTE con este formato JSON:
+            {{
+                "approved": true o false,
+                "conviction_score": número entre 1.0 y 10.0,
+                "is_transitory_dip": true o false,
+                "bankruptcy_risk": false,
+                "dilution_risk": false,
+                "delisting_risk": false,
+                "reason": "Tesis ejecutiva de 1 o 2 oraciones justificando la decisión para este criptoactivo."
+            }}
+            """
         else:
             dip_info = (
                 "⚠️ CONDICIÓN ESPECIAL: Setup Buy-The-Dip detectado (sobreventa extrema con RSI bajo y precio en banda inferior de Bollinger)."
@@ -253,12 +299,19 @@ class AIAnalyzer:
             }}
             """
 
+        from google.genai import types
+        gen_config = types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=RISK_AUDIT_SCHEMA,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)
+        )
+
         candidate_models = [
+            "gemini-flash-lite-latest",
             self.model_name,
             "gemini-3.5-flash-lite",
-            "gemini-3.8-flash",
-            "gemini-flash-lite-latest",
-            "gemini-flash-latest"
+            "gemini-flash-latest",
+            "gemini-3.8-flash"
         ]
         seen = set()
         candidate_models = [m for m in candidate_models if not (m in seen or seen.add(m))]
@@ -270,10 +323,7 @@ class AIAnalyzer:
                     resp = self.client.models.generate_content(
                         model=model_id,
                         contents=prompt,
-                        config={
-                            "response_mime_type": "application/json",
-                            "response_schema": RISK_AUDIT_SCHEMA
-                        }
+                        config=gen_config
                     )
                     text = resp.text.strip()
                     data = json.loads(text)

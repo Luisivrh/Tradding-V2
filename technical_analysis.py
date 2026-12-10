@@ -368,8 +368,14 @@ class SignalAnalyzer:
         volume_sma = self.latest.get("Volume_SMA", 0.0)
         stoch_k = self.latest.get("Stoch_K", 50.0)
 
-        max_rsi = dip_cfg.get("max_rsi", 28.0)
-        bb_tol = dip_cfg.get("bb_tolerance", 1.03)
+        is_crypto = self.asset_type == "crypto" or "-USD" in self.symbol or "/" in self.symbol
+        if is_crypto:
+            from config import CRYPTO_CONFIG
+            max_rsi = CRYPTO_CONFIG.get("dip_max_rsi", 32.0)
+            bb_tol = CRYPTO_CONFIG.get("dip_bb_tolerance", 1.08)
+        else:
+            max_rsi = dip_cfg.get("max_rsi", 28.0)
+            bb_tol = dip_cfg.get("bb_tolerance", 1.03)
 
         # Validar condiciones de sobreventa y contacto con banda inferior
         if rsi > max_rsi or bb_lower <= 0 or price > (bb_lower * bb_tol):
@@ -476,12 +482,17 @@ class SignalAnalyzer:
         
         details.update(self.score)
         
-        from config import SIGNAL_CONFIG, SPECULATIVE_CONFIG
+        from config import SIGNAL_CONFIG, SPECULATIVE_CONFIG, CRYPTO_CONFIG
         buy_threshold = SIGNAL_CONFIG.get("buy_threshold", 6.8)
         sell_threshold = 10.0 - SIGNAL_CONFIG.get("sell_threshold", 7.0) 
         
-        # Para activos especulativos exigimos buy_threshold más alto (8.0 por defecto) para filtrar momentum explosivo real
-        min_buy_threshold = SPECULATIVE_CONFIG.get("buy_threshold", 8.0) if self.is_speculative else buy_threshold
+        is_crypto = self.asset_type == "crypto" or "-USD" in self.symbol or "/" in self.symbol
+        if self.is_speculative:
+            min_buy_threshold = SPECULATIVE_CONFIG.get("buy_threshold", 8.0)
+        elif is_crypto:
+            min_buy_threshold = CRYPTO_CONFIG.get("buy_threshold", 6.5)
+        else:
+            min_buy_threshold = buy_threshold
 
         action = None
         if absolute_score >= min_buy_threshold:

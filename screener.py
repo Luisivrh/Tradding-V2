@@ -17,9 +17,9 @@ class DynamicScreener:
     def __init__(self):
         self.enabled = SCREENER_CONFIG.get("enabled", False)
         # Leer configuración V2
-        self.max_stocks = SCREENER_CONFIG.get("max_dynamic_stocks", 40)
+        self.max_stocks = SCREENER_CONFIG.get("max_dynamic_stocks", 120)
         self.allocation = SCREENER_CONFIG.get("allocation", {
-            "speculative": 15, "institutional": 10, "highs": 5, "watchlist": 10
+            "speculative": 20, "institutional": 60, "highs": 20, "watchlist": 20
         })
         self.watchlist = SCREENER_CONFIG.get("watchlist", [])
         
@@ -167,7 +167,9 @@ class DynamicScreener:
                 import random
                 return random.sample(pool, min(count, len(pool)))
                 
-            closes = data['Close']
+            closes = data['Close'] if 'Close' in data else pd.DataFrame()
+            volumes = data['Volume'] if 'Volume' in data else pd.DataFrame()
+            min_dollar_vol = SCREENER_CONFIG.get("min_dollar_volume", 5000000)
             momentum_list = []
             
             for ticker in pool:
@@ -175,6 +177,15 @@ class DynamicScreener:
                     ticker_closes = closes[ticker].dropna()
                     if len(ticker_closes) > 20:
                         current = ticker_closes.iloc[-1]
+                        # Filtro de liquidez en dólares: Precio * Volumen Medio
+                        if not volumes.empty and ticker in volumes.columns:
+                            ticker_vols = volumes[ticker].dropna()
+                            if len(ticker_vols) > 0:
+                                avg_vol = float(ticker_vols.tail(20).mean())
+                                dollar_vol = current * avg_vol
+                                if dollar_vol < min_dollar_vol:
+                                    continue
+
                         sma50 = ticker_closes.tail(50).mean() if len(ticker_closes) >= 50 else ticker_closes.mean()
                         past = ticker_closes.iloc[0]
                         # Filtrar: Precio debe estar sobre su SMA50 (tendencia alcista)

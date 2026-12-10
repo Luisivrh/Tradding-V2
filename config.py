@@ -12,12 +12,22 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+try:
+    import certifi
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
+except ImportError:
+    pass
+
 # ==========================================
 # ACTIVOS A MONITOREAR
 # ==========================================
 ASSETS = {
-    # CRIPTOMONEDAS (Binance)
-    "crypto": ["BTC-USD", "ETH-USD", "SOL-USD", "ADA-USD", "BNB-USD", "XRP-USD", "DOT-USD"],
+    # CRIPTOMONEDAS (Negociables en Alpaca y monitoreadas vía Binance/Alpaca)
+    "crypto": [
+        "BTC-USD", "ETH-USD", "SOL-USD", "ADA-USD", "XRP-USD", "DOT-USD", "AVAX-USD", "LINK-USD",
+        "DOGE-USD", "LTC-USD", "BCH-USD", "UNI-USD", "AAVE-USD", "ARB-USD", "RENDER-USD", "SHIB-USD"
+    ],
     
     # ACCIONES TECH Y ETFs (AlphaVantage/Tiingo)
     "stocks": ["AAPL", "MSFT", "NVDA", "TSLA", "AMZN", "GOOGL", "SPY", "QQQ", "NU"],
@@ -31,14 +41,15 @@ ASSETS = {
 # ==========================================
 SCREENER_CONFIG = {
     "enabled": True,
-    "max_dynamic_stocks": 80, # Ampliado para soportar múltiples universos (Screener V2)
+    "max_dynamic_stocks": 120, # Ampliado para soportar hasta 120 candidatos (Screener V2)
     # Asignación de cuotas por universo (Screener V2)
     "allocation": {
-        "speculative": 15,    # Universo A: Movers, Gainers, Active
-        "institutional": 40,  # Universo B: Momentum Real / Relative Strength
-        "highs": 15,          # Universo C: 52 Week Highs
+        "speculative": 20,    # Universo A: Movers, Gainers, Active
+        "institutional": 60,  # Universo B: Momentum Real / Relative Strength
+        "highs": 20,          # Universo C: 52 Week Highs
         "watchlist": 20       # Universo D: Lista fija institucional / Mid-Caps investigadas
     },
+    "min_dollar_volume": 5000000, # Filtro de liquidez: mínimo $5M USD volumen diario en institucional
     "watchlist": [
         "CRGY", "FANG", "EOG", "OVV", "APA", "MTDR", 
         "NVDA", "META", "AMZN", "MSFT", "GOOGL", "AR",
@@ -55,6 +66,35 @@ SPECULATIVE_CONFIG = {
     "calibration_mode": False,       # False para ejecutar compras reales en el broker
     "buy_threshold": 8.0,            # Exigir score alto (>= 8.0) para asegurar impulso explosivo
     "max_hold_days": 2,              # Salida rápida: máximo 2 días si no despega
+}
+
+# ==========================================
+# CONFIGURACIÓN ESPECÍFICA PARA CRIPTO
+# ==========================================
+CRYPTO_CONFIG = {
+    "enabled": True,
+    "timeframe": "4h",               # Velas 4H para mayor agilidad y capturar giros con precisión
+    "buy_threshold": 6.5,            # Umbral de compra ajustado para criptomonedas (0-10)
+    "allow_buy_the_dip": True,       # Habilitar compras en sobreventa severa / capitulación
+    "dip_max_rsi": 32.0,             # RSI para calificar sobreventa en cripto
+    "dip_bb_tolerance": 1.08,        # Margen sobre banda inferior (+8% por mayor volatilidad)
+    "scan_interval_hours": 4,        # Escanear compras de cripto cada 4 horas en modo auto
+    "min_order_usd": 10.0,           # Mínimo nocional exigido por Alpaca para cripto ($10 USD)
+}
+
+# ==========================================
+# FILTRO DE FUERZA RELATIVA (RELATIVE STRENGTH VS BENCHMARK)
+# ==========================================
+RELATIVE_STRENGTH_CONFIG = {
+    "enabled": True,
+    "stock_benchmark": "SPY",             # Benchmark para acciones institucionales
+    "stock_lookback_days": 20,            # Ventana de 20 días para comparar rendimiento vs SPY
+    "min_stock_rs_ratio": 1.0,            # Retorno acción >= Retorno SPY (alpha >= 0)
+    "crypto_benchmark": "BTC-USD",        # Benchmark para altcoins
+    "crypto_lookback_days": 14,           # Ventana de 14 días para altcoins vs BTC
+    "min_crypto_rs_ratio": 0.95,          # Retorno Altcoin >= 95% del retorno de BTC
+    "allow_buy_the_dip": True,            # Permitir compras en sobreventa extrema (Buy-The-Dip) sin penalizar por RS
+    "exempt_asset_types": ["warrant", "penny"] # ¡Penny stocks y warrants 100% EXENTOS de este filtro!
 }
 
 # ==========================================
@@ -233,6 +273,7 @@ SCHEDULE_CONFIG = {
     "stocks_scan_time": "15:40",          # Hora NY del escaneo diario de acciones
     "min_minutes_before_close": 5,        # No escanear si faltan menos minutos para el cierre
     "daily_24h_scan_time_utc": "00:05",   # Escaneo diario de cripto y forex (hora UTC)
+    "crypto_scan_interval_hours": 4,      # Intervalo entre escaneos de compras de cripto (horas)
     "state_file": "scheduler_state.json",
     # Stops de protección en Alpaca (opción A)
     "protective_stops_enabled": True,

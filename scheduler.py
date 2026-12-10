@@ -66,12 +66,29 @@ def decide_tasks(now_utc: datetime, market_open: bool, next_close: Optional[date
     # Forex (simulado) no cotiza en fin de semana
     include_forex = now_utc.weekday() < 5
 
+    # Escaneo periódico de compras de cripto (24/7 cada X horas)
+    crypto_interval_hours = SCHEDULE_CONFIG.get("crypto_scan_interval_hours", 4)
+    last_crypto_iso = state.get("last_crypto_scan_utc")
+    crypto_interval_due = False
+    if last_crypto_iso:
+        try:
+            last_crypto_dt = datetime.fromisoformat(last_crypto_iso)
+            if last_crypto_dt.tzinfo is None:
+                last_crypto_dt = last_crypto_dt.replace(tzinfo=timezone.utc)
+            elapsed_hours = (now_utc - last_crypto_dt).total_seconds() / 3600.0
+            crypto_interval_due = elapsed_hours >= crypto_interval_hours
+        except Exception:
+            crypto_interval_due = False
+
+    crypto_scan = daily_24h_scan or crypto_interval_due
+
     return {
         "stocks_scan": stocks_scan,
         "daily_24h_scan": daily_24h_scan,
+        "crypto_scan": crypto_scan,
         "include_forex": include_forex,
         "monitor_stocks": market_open and not stocks_scan,
-        "monitor_crypto": not daily_24h_scan,
+        "monitor_crypto": not crypto_scan,
         "today_ny": today_ny,
         "today_utc": today_utc,
     }

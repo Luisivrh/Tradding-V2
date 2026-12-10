@@ -84,6 +84,33 @@ class TelegramNotifier:
 
         return self.send_message(msg)
 
+    def send_ai_verdict(self, symbol: str, asset_type: str, approved: bool, score: float, reason: str) -> bool:
+        """Formatea y envía el veredicto del Comité de Riesgo de IA a Telegram."""
+        if not self.enabled:
+            return False
+
+        hora = datetime.now().strftime('%H:%M:%S')
+        safe_sym = html.escape(str(symbol))
+        safe_reason = html.escape(str(reason))
+
+        if approved:
+            titulo = "🛡️ <b>AUDITORÍA IA: COMPRA APROBADA</b>"
+            estado = "✅ <b>APROBADO</b>"
+        else:
+            titulo = "🚨 <b>AUDITORÍA IA: COMPRA VETADA</b>"
+            estado = "❌ <b>VETADO</b>"
+
+        msg = (
+            f"{titulo}\n\n"
+            f"<b>Ticker:</b> {safe_sym}\n"
+            f"<b>Tipo:</b> {asset_type.upper()}\n"
+            f"<b>Score Bot:</b> {score:.2f}/10\n"
+            f"<b>Veredicto:</b> {estado}\n"
+            f"<b>Hora:</b> {hora}\n\n"
+            f"<b>Tesis de la IA:</b>\n<i>{safe_reason}</i>"
+        )
+        return self.send_message(msg)
+
     def send_buy_alert(self, symbol: str, asset_type: str, price: float, qty: float, cost: float, score: float, atr: float, spread: float, reason: str, is_real: bool):
         """Formatea y envía una alerta de COMPRA detallada."""
         tipo_ejecucion = "🟢 REAL/PAPER (Limit Order)" if is_real else "🟡 SIMULACION INTERNA"

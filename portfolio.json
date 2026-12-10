@@ -1,29 +1,13 @@
 {
     "starting_capital": 20000,
-    "current_capital": 48596.95496816562,
+    "current_capital": 49123.7,
     "forex_starting_capital": 10000,
     "forex_capital": 10000,
-    "positions": {
-        "TSLA": [
-            {
-                "symbol": "TSLA",
-                "asset_type": "normal",
-                "entry_price": 379.8,
-                "entry_date": "2026-10-12 11:49:09.399069",
-                "side": "BUY",
-                "quantity": 13.202017268,
-                "stop_loss": 360.81,
-                "take_profit": 408.28499999999997,
-                "atr_at_entry": 0.0,
-                "spread_at_entry": 0.0,
-                "trailing_stop_triggered": 0.0,
-                "highest_price": 379.8,
-                "lowest_price": 372.15,
-                "last_known_price": 372.15,
-                "entry_score": 0.0
-            }
-        ]
-    },
+    "daily_baseline_date": null,
+    "daily_baseline_equity": null,
+    "weekly_baseline_week": "2026-W49",
+    "weekly_baseline_equity": 49123.7,
+    "positions": {},
     "trade_history": [
         {
             "symbol": "SBFM",

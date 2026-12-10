@@ -71,6 +71,52 @@ class TestTelegramAlerts(unittest.TestCase):
             self.assertIn("auto", call_kwargs["context"])
             mock_exit.assert_called_with(1)
 
+    def test_send_ai_verdict_approved_and_vetoed(self):
+        bot = TelegramNotifier()
+        with patch.object(bot, "send_message", return_value=True) as mock_send:
+            # Caso 1: Aprobado
+            bot.send_ai_verdict("MBX", "normal", approved=True, score=8.2, reason="Ensayos clínicos de fase 1 exitosos.")
+            self.assertTrue(mock_send.called)
+            msg_app = mock_send.call_args[0][0]
+            self.assertIn("AUDITORÍA IA: COMPRA APROBADA", msg_app)
+            self.assertIn("MBX", msg_app)
+            self.assertIn("APROBADO", msg_app)
+
+            # Caso 2: Vetado
+            bot.send_ai_verdict("FFAI", "warrant", approved=False, score=8.5, reason="Riesgo de desliste en Nasdaq.")
+            msg_veto = mock_send.call_args[0][0]
+            self.assertIn("AUDITORÍA IA: COMPRA VETADA", msg_veto)
+            self.assertIn("FFAI", msg_veto)
+            self.assertIn("VETADO", msg_veto)
+
+    def test_execute_trades_notifies_telegram_on_internal_error(self):
+        """Verifica que si ocurre una excepción en execute_trades, se alerte vía send_error."""
+        from main import TradingBot
+        bot = TradingBot(dry_run=False)
+        bot.telegram = MagicMock()
+        bot.telegram.enabled = True
+
+        opp = {
+            "symbol": "MBX",
+            "signal_type": "BUY",
+            "score": 8.0,
+            "current_price": 20.0,
+            "details": {
+                "asset_type": "normal",
+                "atr": 1.0
+            }
+        }
+
+        # Forzar un fallo intencional en can_open_position
+        with patch.object(bot, "_get_real_time_quote", return_value={"bid": 20.0, "ask": 20.02, "spread_pct": 0.001, "price": 20.01}):
+            with patch.object(bot.risk_manager, "can_open_position", side_effect=RuntimeError("Fallo simulado en broker")):
+                bot.execute_trades([opp])
+
+                self.assertTrue(bot.telegram.send_error.called)
+                call_kwargs = bot.telegram.send_error.call_args[1]
+                self.assertIn("MBX", call_kwargs["context"])
+                self.assertIn("Fallo simulado en broker", call_kwargs["error_msg"])
+
 
 if __name__ == "__main__":
     unittest.main()

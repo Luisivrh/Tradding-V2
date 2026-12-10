@@ -40,6 +40,8 @@ if sys.stderr.encoding.lower() != 'utf-8':
 from config import (
     ASSETS, LOGGING_CONFIG, STRATEGY_NAME, STRATEGY_VERSION,
     RISK_CONFIG, SIGNAL_CONFIG, BROKERS_CONFIG, MICROSTRUCTURE_CONFIG,
+    MARKET_REGIME_CONFIG, SPECULATIVE_CONFIG, CRYPTO_CONFIG,
+    RELATIVE_STRENGTH_CONFIG, CIRCUIT_BREAKER_CONFIG, SCHEDULE_CONFIG,
     print_config
 )
 from data_fetcher import DataFetcher, DataPreprocessor
@@ -305,7 +307,9 @@ class TradingBot:
                         continue
                     
                     try:
-                        analyzer = SignalAnalyzer(df, symbol)
+                        price = float(df['Close'].iloc[-1])
+                        asset_type = self.risk_manager.categorize_asset(symbol, price)
+                        analyzer = SignalAnalyzer(df, symbol, asset_type=asset_type, source=asset_group)
                         signal_type, tech_score, details = analyzer.evaluate_signal()
                         details["tech_score_raw"] = tech_score
                         details["signal_type_raw"] = signal_type
@@ -333,7 +337,7 @@ class TradingBot:
                         del group_technical_data[exit_opp['symbol']]
 
             # 2. Identificación de señales técnicas puras (sin distorsión de ponderación artificial)
-            from config import SIGNAL_CONFIG, SPECULATIVE_CONFIG
+            from config import SIGNAL_CONFIG, SPECULATIVE_CONFIG, CRYPTO_CONFIG
             
             for symbol, details in group_technical_data.items():
                 tech_score = details["tech_score_raw"]
@@ -350,7 +354,13 @@ class TradingBot:
                 
                 # Determinar si el score final supera los umbrales
                 is_spec = details.get("asset_type") in ["warrant", "penny"] or "speculative" in details.get("source", "")
-                min_buy_threshold = SPECULATIVE_CONFIG.get("buy_threshold", 8.0) if is_spec else SIGNAL_CONFIG.get("buy_threshold", 6.8)
+                is_crypto = details.get("asset_type") == "crypto" or "-USD" in symbol or "/" in symbol
+                if is_spec:
+                    min_buy_threshold = SPECULATIVE_CONFIG.get("buy_threshold", 8.0)
+                elif is_crypto:
+                    min_buy_threshold = CRYPTO_CONFIG.get("buy_threshold", 6.5)
+                else:
+                    min_buy_threshold = SIGNAL_CONFIG.get("buy_threshold", 6.8)
 
                 final_signal = None
                 if final_score >= min_buy_threshold:
@@ -517,6 +527,59 @@ class TradingBot:
                 if self.risk_manager.get_drawdown() < -RISK_CONFIG["max_drawdown"]:
                     is_valid = False
                     reasons.append(f"Drawdown máximo alcanzado ({self.risk_manager.get_drawdown()*100:.2f}%)")
+
+                # 4. Filtro de Fuerza Relativa (Relative Strength vs Benchmark)
+                # - Acciones normales e institucionales deben superar el rendimiento de SPY
+                # - Altcoins deben ser competitivas frente a BTC
+                # - EXCEPCIÓN ABSOLUTA: Warrants y Pennys (is_spec) y Buy-The-Dip sobreventa extrema están 100% exentos
+                from config import RELATIVE_STRENGTH_CONFIG
+                if is_valid and RELATIVE_STRENGTH_CONFIG.get("enabled", True):
+                    is_dip = opp.get("details", {}).get("is_buy_the_dip", False)
+                    exempt_types = RELATIVE_STRENGTH_CONFIG.get("exempt_asset_types", ["warrant", "penny"])
+                    
+                    is_exempt = is_spec or (atype in exempt_types)
+                    if is_dip and RELATIVE_STRENGTH_CONFIG.get("allow_buy_the_dip", True):
+                        is_exempt = True
+                    
+                    if not is_exempt:
+                        if atype == "crypto":
+                            crypto_bench = RELATIVE_STRENGTH_CONFIG.get("crypto_benchmark", "BTC-USD")
+                            if opp["symbol"] not in [crypto_bench, "BTC/USD", "BTC-USD"]:
+                                lookback = RELATIVE_STRENGTH_CONFIG.get("crypto_lookback_days", 14)
+                                min_ratio = RELATIVE_STRENGTH_CONFIG.get("min_crypto_rs_ratio", 0.95)
+                                rs_data = self.data_fetcher.calculate_relative_strength(
+                                    symbol=opp["symbol"],
+                                    benchmark=crypto_bench,
+                                    lookback_days=lookback,
+                                    is_crypto=True
+                                )
+                                if rs_data.get("valid"):
+                                    if rs_data["alpha"] < 0 and rs_data["ratio"] < min_ratio:
+                                        is_valid = False
+                                        reasons.append(
+                                            f"Fuerza Relativa insuficiente vs {crypto_bench} ({rs_data['symbol_return']*100:+.1f}% vs {rs_data['benchmark_return']*100:+.1f}% a {lookback}d | Alpha {rs_data['alpha']*100:+.1f}%)"
+                                        )
+                                    else:
+                                        opp["details"]["rs_alpha"] = rs_data["alpha"]
+                        elif atype not in ["forex"]:
+                            stock_bench = RELATIVE_STRENGTH_CONFIG.get("stock_benchmark", "SPY")
+                            if opp["symbol"] != stock_bench:
+                                lookback = RELATIVE_STRENGTH_CONFIG.get("stock_lookback_days", 20)
+                                min_ratio = RELATIVE_STRENGTH_CONFIG.get("min_stock_rs_ratio", 1.0)
+                                rs_data = self.data_fetcher.calculate_relative_strength(
+                                    symbol=opp["symbol"],
+                                    benchmark=stock_bench,
+                                    lookback_days=lookback,
+                                    is_crypto=False
+                                )
+                                if rs_data.get("valid"):
+                                    if rs_data["alpha"] < 0 and rs_data["ratio"] < min_ratio:
+                                        is_valid = False
+                                        reasons.append(
+                                            f"Fuerza Relativa insuficiente vs {stock_bench} ({rs_data['symbol_return']*100:+.1f}% vs {rs_data['benchmark_return']*100:+.1f}% a {lookback}d | Alpha {rs_data['alpha']*100:+.1f}%)"
+                                        )
+                                    else:
+                                        opp["details"]["rs_alpha"] = rs_data["alpha"]
             
             if is_valid:
                 validated.append(opp)
@@ -543,6 +606,7 @@ class TradingBot:
             for opp in buy_candidates[:max_buys_to_audit]:
                 sym = opp["symbol"]
                 atype = opp.get("details", {}).get("asset_type", "normal")
+                score = float(opp.get("score", 0.0))
                 approved, veto_reason = self.ai_analyzer.audit_risk_veto(sym, atype, opp.get("details", {}))
                 if approved:
                     logger.info(f"🛡️ [IA APROBADO] {sym}: {veto_reason}")
@@ -550,6 +614,18 @@ class TradingBot:
                 else:
                     logger.warning(f"🚨 [IA VETO] {sym} RECHAZADO: {veto_reason}")
                     self.validation_log.append(f"🚨 {sym:6} | VETO IA: {veto_reason}")
+
+                if self.telegram and not self.dry_run:
+                    try:
+                        self.telegram.send_ai_verdict(
+                            symbol=sym,
+                            asset_type=atype,
+                            approved=approved,
+                            score=score,
+                            reason=veto_reason
+                        )
+                    except Exception as e_tg:
+                        logger.warning(f"Error enviando veredicto IA a Telegram para {sym}: {e_tg}")
         else:
             final_approved_buys = buy_candidates[:max_buys_to_audit]
 
@@ -719,9 +795,17 @@ class TradingBot:
                     if qty_to_buy <= 0:
                         continue
 
-                    qty_final = float(qty_to_buy) if is_crypto else float(math.floor(qty_to_buy))
-                    if qty_final < (0.0001 if is_crypto else 1.0):
+                    qty_final = round(float(qty_to_buy), 6) if is_crypto else float(math.floor(qty_to_buy))
+                    if qty_final < (0.000001 if is_crypto else 1.0):
                         continue
+
+                    if is_crypto:
+                        notional = qty_final * execution_price
+                        from config import CRYPTO_CONFIG
+                        min_crypto_usd = CRYPTO_CONFIG.get("min_order_usd", 10.0)
+                        if notional < min_crypto_usd:
+                            logger.warning(f"[{symbol}] Orden cripto omitida: monto (${notional:.2f}) menor al mínimo permitido (${min_crypto_usd:.2f})")
+                            continue
 
                     trade_reason = "BUY_THE_DIP" if details.get("is_buy_the_dip") else ("SEÑAL_DEFENSIVA_BAJISTA" if details.get("regime_bearish") else "SEÑAL_TÉCNICA")
 
@@ -807,7 +891,17 @@ class TradingBot:
                                     "status": "REAL (Pendiente)"
                                 })
                         except Exception as e_alpaca:
-                            logger.error(f"❌ Error en Alpaca para {symbol}: {e_alpaca}")
+                            tb_alp = traceback.format_exc()
+                            logger.error(f"❌ Error en Alpaca para {symbol}: {e_alpaca}\n{tb_alp}")
+                            if self.telegram and not self.dry_run:
+                                try:
+                                    self.telegram.send_error(
+                                        context=f"Alpaca BUY Order: {symbol}",
+                                        error_msg=str(e_alpaca),
+                                        traceback_str=tb_alp
+                                    )
+                                except Exception:
+                                    pass
                     else:
                         position = self.risk_manager.open_position(
                             symbol=symbol,
@@ -1049,7 +1143,17 @@ class TradingBot:
                                                 details={"reason": reason, "atr": atr, "spread": spread_pct, "score": score}
                                             )
                             except Exception as e_alpaca:
-                                logger.error(f"❌ Error en Alpaca (Venta) para {symbol}: {e_alpaca}")
+                                tb_alp = traceback.format_exc()
+                                logger.error(f"❌ Error en Alpaca (Venta) para {symbol}: {e_alpaca}\n{tb_alp}")
+                                if self.telegram and not self.dry_run:
+                                    try:
+                                        self.telegram.send_error(
+                                            context=f"Alpaca SELL Order: {symbol}",
+                                            error_msg=str(e_alpaca),
+                                            traceback_str=tb_alp
+                                        )
+                                    except Exception:
+                                        pass
                         else:
                             # Modo Simulado o Forex
                             pnl = self.risk_manager.close_position(
@@ -1089,7 +1193,17 @@ class TradingBot:
                                 )
             
             except Exception as e:
-                logger.error(f"Error interno ejecutando trade en {symbol}: {e}")
+                tb = traceback.format_exc()
+                logger.error(f"Error interno ejecutando trade en {symbol}: {e}\n{tb}")
+                if self.telegram and not self.dry_run:
+                    try:
+                        self.telegram.send_error(
+                            context=f"Error interno ejecutando trade en {symbol}",
+                            error_msg=str(e),
+                            traceback_str=tb
+                        )
+                    except Exception:
+                        pass
         
         self.trades_executed = executed_trades
         return executed_trades
@@ -1323,10 +1437,10 @@ def mode_auto(dry_run: bool = False):
     groups: Set[str] = set()
     if tasks["stocks_scan"]:
         groups.add("stocks")
-    if tasks["daily_24h_scan"]:
+    if tasks.get("crypto_scan", tasks["daily_24h_scan"]):
         groups.add("crypto")
-        if tasks["include_forex"]:
-            groups.add("forex")
+    if tasks["daily_24h_scan"] and tasks["include_forex"]:
+        groups.add("forex")
 
     if groups:
         # Reporte semanal: en el escaneo de cripto del sábado 00:05 UTC (viernes por la tarde en NY)
@@ -1337,6 +1451,8 @@ def mode_auto(dry_run: bool = False):
                 state["stocks_scan_date"] = tasks["today_ny"]
             if tasks["daily_24h_scan"]:
                 state["daily_24h_scan_date"] = tasks["today_utc"]
+            if tasks.get("crypto_scan"):
+                state["last_crypto_scan_utc"] = now_utc.isoformat()
             save_state(state)
 
     if tasks["monitor_stocks"] or tasks["monitor_crypto"]:
