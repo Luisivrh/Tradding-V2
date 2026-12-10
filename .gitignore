@@ -19,4 +19,4 @@ trading_bot.log
 .idea/
 
 # Jupyter / IPython
-.ipynb_checkpoints/
+.ipynb_checkpoints/"portfolio.json" 
