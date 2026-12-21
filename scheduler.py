@@ -45,6 +45,8 @@ def decide_tasks(now_utc: datetime, market_open: bool, next_close: Optional[date
     today_utc = now_utc.date().isoformat()
 
     scan_time = _parse_hhmm(SCHEDULE_CONFIG.get("stocks_scan_time", "15:40"))
+    pennies_scan_time = _parse_hhmm(SCHEDULE_CONFIG.get("pennies_scan_time", "10:00"))
+    pennies_close_time = _parse_hhmm(SCHEDULE_CONFIG.get("pennies_force_close_time", "15:50"))
     min_before_close = SCHEDULE_CONFIG.get("min_minutes_before_close", 5)
     minutes_to_close = None
     if next_close is not None:
@@ -54,6 +56,7 @@ def decide_tasks(now_utc: datetime, market_open: bool, next_close: Optional[date
     # Si faltan entre min_before_close y 25 minutos para el cierre real, activa el escaneo
     is_near_close = minutes_to_close is not None and (min_before_close <= minutes_to_close <= 25.0)
 
+    # 1. Escaneo institucional al cierre (15:40 NY o cerca de cierre anticipado)
     stocks_scan = (
         market_open
         and (now_ny.time() >= scan_time or is_near_close)
@@ -61,13 +64,29 @@ def decide_tasks(now_utc: datetime, market_open: bool, next_close: Optional[date
         and (minutes_to_close is None or minutes_to_close >= min_before_close)
     )
 
+    # 2. Escaneo matutino de penny stocks (10:00 AM NY)
+    pennies_scan = (
+        market_open
+        and (pennies_scan_time <= now_ny.time() < scan_time)
+        and state.get("pennies_scan_date") != today_ny
+        and not is_near_close
+    )
+
+    # 3. Cierre forzoso intradía de penny stocks (15:50 NY antes de 16:00)
+    pennies_force_close = (
+        market_open
+        and now_ny.time() >= pennies_close_time
+        and (minutes_to_close is None or minutes_to_close >= 1.0)
+        and state.get("pennies_force_close_date") != today_ny
+    )
+
     daily_time = _parse_hhmm(SCHEDULE_CONFIG.get("daily_24h_scan_time_utc", "00:05"))
     daily_24h_scan = now_utc.time() >= daily_time and state.get("daily_24h_scan_date") != today_utc
     # Forex (simulado) no cotiza en fin de semana
     include_forex = now_utc.weekday() < 5
 
-    # Escaneo periódico de compras de cripto (24/7 cada X horas)
-    crypto_interval_hours = SCHEDULE_CONFIG.get("crypto_scan_interval_hours", 4)
+    # Escaneo periódico de compras de cripto (24/7 cada 2 horas)
+    crypto_interval_hours = SCHEDULE_CONFIG.get("crypto_scan_interval_hours", 2)
     last_crypto_iso = state.get("last_crypto_scan_utc")
     crypto_interval_due = False
     if last_crypto_iso:
@@ -84,6 +103,8 @@ def decide_tasks(now_utc: datetime, market_open: bool, next_close: Optional[date
 
     return {
         "stocks_scan": stocks_scan,
+        "pennies_scan": pennies_scan,
+        "pennies_force_close": pennies_force_close,
         "daily_24h_scan": daily_24h_scan,
         "crypto_scan": crypto_scan,
         "include_forex": include_forex,

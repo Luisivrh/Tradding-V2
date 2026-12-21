@@ -20,3 +20,5 @@ trading_bot.log
 
 # Jupyter / IPython
 .ipynb_checkpoints/"portfolio.json" 
+
+portfolio.json

@@ -27,7 +27,7 @@ from typing import Dict, List, Optional
 
 from config import ASSETS, SCHEDULE_CONFIG
 from order_manager import KIND_PROTECTIVE_STOP
-from pricing_utils import round_order_price
+from pricing_utils import round_order_price, is_crypto_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +45,11 @@ def _is_filled(status: str) -> bool:
 
 def is_stock_symbol(symbol: str) -> bool:
     """True si el símbolo es una acción/ETF operada en Alpaca (no cripto ni forex)."""
+    if not symbol:
+        return False
     if symbol in ASSETS.get("forex", []) or symbol.endswith("=X"):
         return False
-    if "-USD" in symbol or "/" in symbol or symbol in ASSETS.get("crypto", []):
+    if is_crypto_symbol(symbol):
         return False
     return True
 
@@ -70,6 +72,8 @@ class ProtectiveStopManager:
         """Devuelve {'qty', 'stop_price', 'last_price', 'asset_type'} o None si no aplica."""
         pos_list = self.risk.positions.get(symbol) or []
         if not pos_list or not is_stock_symbol(symbol):
+            return None
+        if pos_list[0].asset_type in ("crypto", "forex"):
             return None
         if any(p.side != "BUY" for p in pos_list):
             return None  # Solo protegemos posiciones largas

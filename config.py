@@ -170,7 +170,7 @@ MICROSTRUCTURE_CONFIG = {
         "atr_sl_mult": 3.5,         # Stop Loss inicial a 3.5x ATR
         "atr_ts_mult": 3.0,         # Trailing Stop a 3.0x ATR
         "take_profit_pct": 0.20,    # Take Profit fijo al +20%
-        "max_hold_days": 2          # Salida rápida: máx 2 días si no despega
+        "max_hold_days": 1          # Intradía: máx 1 día (cierre forzoso 15:50 NY, cero overnight)
     },
     "penny": {
         "max_pos_pct": 0.03,        # Máximo 3% del capital en 1 penny stock (~$1,450)
@@ -178,7 +178,7 @@ MICROSTRUCTURE_CONFIG = {
         "atr_sl_mult": 2.5,
         "atr_ts_mult": 2.0,
         "take_profit_pct": 0.20,    # Take Profit fijo al +20%
-        "max_hold_days": 3          # Salida rápida: máx 3 días para evitar dump
+        "max_hold_days": 1          # Intradía: máx 1 día (cierre forzoso 15:50 NY, cero overnight)
     },
     "normal": {
         "max_pos_pct": 0.08,        # Máximo 8% del capital (~$3,880) para dar liquidez a acciones líderes
@@ -219,6 +219,7 @@ RISK_CONFIG = {
         "crypto": 5,
         "forex": 5
     },
+    "max_buys_per_scan": 5,         # Máximo de candidatos BUY auditados por IA y ejecutados por escaneo
     "max_drawdown": 0.15,           # Detener si pierde 15% del capital
 
     # Los Stops fijos ya no se usan directamente, se usa ATR.
@@ -270,10 +271,12 @@ CIRCUIT_BREAKER_CONFIG = {
 # - En las demás corridas: solo monitor de salidas (SL/TP/timeout) y actualización de stops en Alpaca.
 SCHEDULE_CONFIG = {
     "timezone": "America/New_York",
-    "stocks_scan_time": "15:40",          # Hora NY del escaneo diario de acciones
+    "stocks_scan_time": "15:40",          # Hora NY del escaneo diario de acciones institucionales
+    "pennies_scan_time": "10:00",         # Hora NY del escaneo matutino de momentum en penny stocks
+    "pennies_force_close_time": "15:50",  # Hora NY de cierre forzoso intradía para penny stocks (cero overnight)
     "min_minutes_before_close": 5,        # No escanear si faltan menos minutos para el cierre
     "daily_24h_scan_time_utc": "00:05",   # Escaneo diario de cripto y forex (hora UTC)
-    "crypto_scan_interval_hours": 4,      # Intervalo entre escaneos de compras de cripto (horas)
+    "crypto_scan_interval_hours": 2,      # Intervalo entre escaneos de compras de cripto (reducido a 2h)
     "state_file": "scheduler_state.json",
     # Stops de protección en Alpaca (opción A)
     "protective_stops_enabled": True,

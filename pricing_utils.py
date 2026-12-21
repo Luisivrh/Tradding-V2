@@ -46,3 +46,34 @@ def resolve_exit_price(
         candidate_price = last_known_price
         
     return max(0.0, float(candidate_price or 0.0))
+
+
+def is_crypto_symbol(symbol: str) -> bool:
+    """True si el símbolo es una criptomoneda (con guion, barra o continuo como DOGEUSD)."""
+    if not symbol:
+        return False
+    from config import ASSETS
+    sym_clean = symbol.upper().replace("-", "").replace("/", "")
+    crypto_set = {c.upper().replace("-", "").replace("/", "") for c in ASSETS.get("crypto", [])}
+    if sym_clean in crypto_set:
+        return True
+    if "-USD" in symbol.upper() or "/USD" in symbol.upper():
+        return True
+    if sym_clean.endswith("USD") and len(sym_clean) > 3:
+        known_bases = {"BTC", "ETH", "SOL", "ADA", "XRP", "DOT", "AVAX", "LINK",
+                       "DOGE", "LTC", "BCH", "UNI", "AAVE", "ARB", "RENDER", "SHIB"}
+        if sym_clean[:-3] in known_bases:
+            return True
+    return False
+
+
+def normalize_crypto_symbol(symbol: str) -> str:
+    """Normaliza un símbolo cripto al formato canónico con guion (ej: DOGEUSD -> DOGE-USD, DOGE/USD -> DOGE-USD)."""
+    if not symbol:
+        return ""
+    if "/" in symbol:
+        return symbol.replace("/", "-")
+    sym_clean = symbol.upper().replace("-", "").replace("/", "")
+    if sym_clean.endswith("USD") and len(sym_clean) > 3:
+        return f"{sym_clean[:-3]}-USD"
+    return symbol

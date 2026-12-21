@@ -14,6 +14,7 @@ from typing import Optional, Dict, List, Tuple
 from datetime import datetime
 from config import RISK_CONFIG, ASSETS, MICROSTRUCTURE_CONFIG
 from date_utils import parse_iso_datetime
+from pricing_utils import is_crypto_symbol, normalize_crypto_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -217,7 +218,7 @@ class RiskManager:
     def categorize_asset(self, symbol: str, price: float) -> str:
         """Determina la microestructura del activo para asignar reglas específicas."""
         if symbol in ASSETS.get("forex", []): return "forex"
-        if symbol in ASSETS.get("crypto", []) or "-USD" in symbol or "/" in symbol: return "crypto"
+        if symbol in ASSETS.get("crypto", []) or "-USD" in symbol or "/" in symbol or is_crypto_symbol(symbol): return "crypto"
         
         # Warrants normalmente terminan en W o WW y tienen precios muy bajos
         if (symbol.endswith('W') or symbol.endswith('WW')) and len(symbol) >= 4:
@@ -261,7 +262,20 @@ class RiskManager:
             logger.info("🔄 Sincronizando portafolio interno con Alpaca (SSOT)...")
             
             for pos in real_positions:
-                symbol = pos.symbol.replace("/", "-") if "/" in pos.symbol else pos.symbol
+                raw_sym = pos.symbol
+                if is_crypto_symbol(raw_sym):
+                    symbol = normalize_crypto_symbol(raw_sym)
+                    # Si estaba guardada con el nombre sin normalizar (ej. DOGEUSD), migrar la clave
+                    alt_keys = [raw_sym, raw_sym.replace("-", ""), raw_sym.replace("/", "")]
+                    for alt in alt_keys:
+                        if alt in self.positions and alt != symbol:
+                            self.positions[symbol] = self.positions.pop(alt)
+                            for p in self.positions[symbol]:
+                                p.symbol = symbol
+                                p.asset_type = "crypto"
+                            break
+                else:
+                    symbol = raw_sym.replace("/", "-") if "/" in raw_sym else raw_sym
                 real_symbols.append(symbol)
                 
                 qty = float(pos.qty)
@@ -538,13 +552,14 @@ class RiskManager:
         logger.info(f"✅ POSICION ABIERTA ({asset_type.upper()}): {side} {quantity:.4f} {symbol} @ {price:.2f} | SL: {stop_loss:.2f} | Spread: {spread_pct*100:.2f}%")
         return position
 
-    def check_exit_conditions(self, current_prices: Dict[str, Dict], update_trailing: bool = True) -> List[Dict]:
+    def check_exit_conditions(self, current_prices: Dict[str, Dict], update_trailing: bool = True, force_pennies_exit: bool = False) -> List[Dict]:
         """
         current_prices: { 'AAPL': {'price': 150.0, 'atr': 3.5, 'spread': 0.001}, ... }
         Revisa posiciones abiertas contra precios y ajusta Chandelier Trailing Stop (ATR).
 
         update_trailing=False (monitor intradía): solo evalúa SL/TP/timeout sin mover el trailing,
         para que el trailing se calcule con la vela diaria igual que en el backtest.
+        force_pennies_exit=True: liquida forzosamente cualquier posición penny o warrant (Zero Overnight).
         """
         forced_exits = []
         
@@ -564,6 +579,11 @@ class RiskManager:
                 pos.lowest_price = min(pos.lowest_price, current_price)
                 
                 rules = MICROSTRUCTURE_CONFIG.get(pos.asset_type, MICROSTRUCTURE_CONFIG["normal"])
+                
+                # Cierre forzoso intradía para activos especulativos (evita riesgo overnight)
+                if force_pennies_exit and pos.asset_type in ("penny", "warrant"):
+                    sell_reasons.append("INTRADAY_CLOSE (Zero-Overnight Penny)")
+                    continue
                 
                 # 1. Trailing Stop Adaptativo (ATR) - solo en el escaneo diario
                 if update_trailing and current_price > pos.highest_price and pos.side == "BUY":

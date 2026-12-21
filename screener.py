@@ -54,7 +54,9 @@ class DynamicScreener:
         # Universo A: Especulativo (Movers/Gainers)
         try:
             spec_quota = self.allocation.get("speculative", 15)
-            spec_tickers = self._get_alpaca_movers() + self._get_yahoo_gainers()
+            spec_tickers = self._get_alpaca_movers() + self._get_alpaca_most_actives()
+            if not spec_tickers:
+                spec_tickers = self._get_yahoo_gainers()
             added_spec = 0
             for sym in spec_tickers:
                 if sym not in seen and added_spec < spec_quota:
@@ -112,6 +114,25 @@ class DynamicScreener:
             logger.debug(f"Alpaca movers error: {e}")
         return []
 
+    def _get_alpaca_most_actives(self, top: int = 15) -> List[str]:
+        if not self.alpaca_client:
+            return []
+        try:
+            import requests
+            headers = {
+                "APCA-API-KEY-ID": BROKERS_CONFIG["alpaca"]["api_key"],
+                "APCA-API-SECRET-KEY": BROKERS_CONFIG["alpaca"]["secret_key"]
+            }
+            url = "https://data.alpaca.markets/v1beta1/screener/stocks/most-actives"
+            resp = requests.get(url, headers=headers, params={"by": "volume", "top": top})
+            if resp.status_code == 200:
+                data = resp.json()
+                actives = [item['symbol'] for item in data.get('most_actives', [])]
+                return actives
+        except Exception as e:
+            logger.debug(f"Alpaca most-actives error: {e}")
+        return []
+
     def _get_yahoo_gainers(self) -> List[str]:
         try:
             from yahoo_fin import stock_info as si
@@ -128,8 +149,6 @@ class DynamicScreener:
     def _get_52_week_highs(self) -> List[str]:
         """Intenta obtener 52-week highs (o usa un proxy estático robusto si falla yahoo_fin)."""
         try:
-            # En producción real, requeriría parsear Finviz o similar si yahoo_fin no tiene endpoint directo
-            # Por ahora simulamos con líderes de momentum conocidos si no hay endpoint nativo
             import pandas as pd
             url = "https://en.wikipedia.org/wiki/Nasdaq-100"
             tables = pd.read_html(url)
@@ -141,67 +160,100 @@ class DynamicScreener:
     def _get_institutional_momentum_proxy(self, count: int) -> List[str]:
         """
         Devuelve líderes institucionales basados en Momentum Real y Fuerza Relativa.
-        Descarga historial reciente y filtra Precio > SMA50 ordenando por retorno.
+        Descarga historial reciente con Alpaca Batch Bars y filtra Precio > SMA50 ordenando por retorno.
         """
         pool = [
             "AAPL", "MSFT", "NVDA", "AVGO", "META", "AMZN", "GOOGL", "NFLX", 
             "JPM", "V", "MA", "UNH", "LLY", "JNJ", "ABBV", "MRK", "PG", "HD",
             "XOM", "CVX", "COP", "EOG", "SLB", "CAT", "LIN", "GE", "HON",
             "BA", "LMT", "RTX", "COST", "WMT", "KO", "PEP", "MCD", "TMO",
-            "DIS", "NKE", "SBUX", "PFE", "TMO", "ABT", "DHR", "ISRG", "SYK",
+            "DIS", "NKE", "SBUX", "PFE", "ABT", "DHR", "ISRG", "SYK",
             "AMD", "INTC", "TXN", "QCOM", "AMAT", "MU", "ADI", "LRCX", "KLAC",
-            "CRM", "ORCL", "ADBE", "IBM", "NOW", "INTU", "NOW", "UBER", "CSCO",
-            "GS", "BAC", "WFC", "C", "MS", "AXP", "BLK", "SCHW", "CB", "MMC",
-            "UNP", "UPS", "RTX", "BA", "LMT", "GD", "NOC", "TDG", "WM", "TGT",
-            "VZ", "KMB", "MO", "GIS", "EL", "SYY", "CL", "K", "MDLZ", "STZ"
+            "CRM", "ORCL", "ADBE", "IBM", "NOW", "INTU", "UBER", "CSCO",
+            "GS", "BAC", "WFC", "C", "MS", "AXP", "BLK", "SCHW", "CB",
+            "UNP", "UPS", "GD", "NOC", "TDG", "WM", "TGT",
+            "VZ", "KMB", "MO", "GIS", "EL", "SYY", "CL", "MDLZ", "STZ"
         ]
-        # Remove duplicates
-        pool = list(set(pool))
+        # Quitar duplicados preservando orden
+        pool = list(dict.fromkeys(pool))
+
         try:
-            import yfinance as yf
-            import pandas as pd
-            logger.info("Calculando momentum institucional en tiempo real...")
-            # Descargamos últimos 3 meses para calcular momentum simple
-            data = yf.download(pool, period="3mo", progress=False)
-            if data.empty or 'Close' not in data:
-                import random
-                return random.sample(pool, min(count, len(pool)))
-                
-            closes = data['Close'] if 'Close' in data else pd.DataFrame()
-            volumes = data['Volume'] if 'Volume' in data else pd.DataFrame()
+            logger.info("Calculando momentum institucional en tiempo real usando Alpaca Batch...")
             min_dollar_vol = SCREENER_CONFIG.get("min_dollar_volume", 5000000)
             momentum_list = []
-            
-            for ticker in pool:
-                if ticker in closes.columns:
-                    ticker_closes = closes[ticker].dropna()
-                    if len(ticker_closes) > 20:
-                        current = ticker_closes.iloc[-1]
-                        # Filtro de liquidez en dólares: Precio * Volumen Medio
-                        if not volumes.empty and ticker in volumes.columns:
-                            ticker_vols = volumes[ticker].dropna()
-                            if len(ticker_vols) > 0:
-                                avg_vol = float(ticker_vols.tail(20).mean())
-                                dollar_vol = current * avg_vol
-                                if dollar_vol < min_dollar_vol:
-                                    continue
 
-                        sma50 = ticker_closes.tail(50).mean() if len(ticker_closes) >= 50 else ticker_closes.mean()
-                        past = ticker_closes.iloc[0]
-                        # Filtrar: Precio debe estar sobre su SMA50 (tendencia alcista)
-                        if current > sma50:
-                            momentum = (current - past) / past
-                            momentum_list.append((ticker, momentum))
-            
-            # Ordenar por momentum (fuerza relativa) de mayor a menor
-            momentum_list.sort(key=lambda x: x[1], reverse=True)
-            selected = [t[0] for t in momentum_list[:count]]
-            
-            if not selected:
-                import random
-                return random.sample(pool, min(count, len(pool)))
-            return selected
-            
+            # 1. Alpaca Batch Bars (Alta velocidad, sin rate limits)
+            if self.alpaca_client:
+                from datetime import datetime, timedelta
+                from alpaca.data.requests import StockBarsRequest
+                from alpaca.data.timeframe import TimeFrame
+                from alpaca.data.enums import DataFeed
+
+                end_dt = datetime.now()
+                start_dt = end_dt - timedelta(days=90)
+
+                req = StockBarsRequest(
+                    symbol_or_symbols=pool,
+                    timeframe=TimeFrame.Day,
+                    start=start_dt,
+                    end=end_dt,
+                    feed=DataFeed.IEX
+                )
+                bars = self.alpaca_client.get_stock_bars(req)
+                if not bars.df.empty:
+                    df_multi = bars.df
+                    for ticker in pool:
+                        if ticker in df_multi.index.get_level_values('symbol'):
+                            try:
+                                ticker_df = df_multi.xs(ticker, level='symbol').dropna()
+                                if len(ticker_df) >= 20:
+                                    current = float(ticker_df['close'].iloc[-1])
+                                    avg_vol = float(ticker_df['volume'].tail(20).mean())
+                                    dollar_vol = current * avg_vol
+                                    if dollar_vol < min_dollar_vol:
+                                        continue
+
+                                    sma50 = float(ticker_df['close'].tail(50).mean()) if len(ticker_df) >= 50 else float(ticker_df['close'].mean())
+                                    past = float(ticker_df['close'].iloc[0])
+                                    if current > sma50 and past > 0:
+                                        momentum = (current - past) / past
+                                        momentum_list.append((ticker, momentum))
+                            except Exception as e_sym:
+                                logger.debug(f"Error procesando {ticker} en screener Alpaca: {e_sym}")
+
+            # 2. Fallback a yfinance solo si no hay Alpaca o falló
+            if not momentum_list and not self.alpaca_client:
+                import yfinance as yf
+                import pandas as pd
+                logger.info("Fallback a yfinance para momentum institucional...")
+                data = yf.download(pool, period="3mo", progress=False)
+                if not data.empty and 'Close' in data:
+                    closes = data['Close']
+                    volumes = data['Volume'] if 'Volume' in data else pd.DataFrame()
+                    for ticker in pool:
+                        if ticker in closes.columns:
+                            ticker_closes = closes[ticker].dropna()
+                            if len(ticker_closes) > 20:
+                                current = float(ticker_closes.iloc[-1])
+                                if not volumes.empty and ticker in volumes.columns:
+                                    ticker_vols = volumes[ticker].dropna()
+                                    if len(ticker_vols) > 0:
+                                        avg_vol = float(ticker_vols.tail(20).mean())
+                                        if (current * avg_vol) < min_dollar_vol:
+                                            continue
+                                sma50 = float(ticker_closes.tail(50).mean()) if len(ticker_closes) >= 50 else float(ticker_closes.mean())
+                                past = float(ticker_closes.iloc[0])
+                                if current > sma50 and past > 0:
+                                    momentum = (current - past) / past
+                                    momentum_list.append((ticker, momentum))
+
+            if momentum_list:
+                momentum_list.sort(key=lambda x: x[1], reverse=True)
+                return [t[0] for t in momentum_list[:count]]
+
+            import random
+            return random.sample(pool, min(count, len(pool)))
+
         except Exception as e:
             logger.error(f"Error en filtro de momentum institucional: {e}")
             import random

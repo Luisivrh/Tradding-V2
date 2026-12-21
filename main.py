@@ -592,14 +592,14 @@ class TradingBot:
                 self.validation_log.append(msg)
         
         # [FASE 3] Comité de Riesgo de IA (Poder de Veto)
-        # Se auditan exclusivamente los top candidatos BUY validados técnicamente (máximo 3)
+        # Se auditan exclusivamente los top candidatos BUY validados técnicamente (por defecto 5)
         buy_candidates = [opp for opp in validated if opp["signal_type"] == "BUY"]
         other_candidates = [opp for opp in validated if opp["signal_type"] != "BUY"]
 
         buy_candidates.sort(key=lambda x: x["score"], reverse=True)
 
         final_approved_buys = []
-        max_buys_to_audit = 3
+        max_buys_to_audit = RISK_CONFIG.get("max_buys_per_scan", 5)
 
         if buy_candidates and getattr(self, "ai_analyzer", None) and self.ai_analyzer.enabled:
             logger.info(f"\n🧠 Auditando riesgo fundamental con IA para los mejores {min(len(buy_candidates), max_buys_to_audit)} candidatos BUY...")
@@ -692,12 +692,13 @@ class TradingBot:
             logger.warning(f"No se pudo consultar el reloj de Alpaca: {e}")
             return None
 
-    def monitor_exits(self, include_stocks: bool, include_crypto: bool) -> List[Dict]:
+    def monitor_exits(self, include_stocks: bool, include_crypto: bool, force_pennies_exit: bool = False) -> List[Dict]:
         """
         Monitor ligero de salidas: revisa SL / TP / timeout de las posiciones abiertas con
         cotizaciones en vivo. No corre screener, indicadores ni IA.
         No mueve el trailing stop (se recalcula en el escaneo diario con la vela diaria,
         igual que en el backtest).
+        force_pennies_exit=True: liquida forzosamente cualquier posición penny o warrant (Zero Overnight).
         """
         prices = {}
         for symbol, pos_list in self.risk_manager.positions.items():
@@ -720,8 +721,8 @@ class TradingBot:
             logger.info("👁️ Monitor de salidas: sin posiciones con cotización disponible.")
             return []
 
-        logger.info(f"👁️ Monitor de salidas: revisando {len(prices)} posición(es)...")
-        exits = self.risk_manager.check_exit_conditions(prices, update_trailing=False)
+        logger.info(f"👁️ Monitor de salidas: revisando {len(prices)} posición(es)...{' [CIERRE INTRADÍA PENNIES]' if force_pennies_exit else ''}")
+        exits = self.risk_manager.check_exit_conditions(prices, update_trailing=False, force_pennies_exit=force_pennies_exit)
         for exit_opp in exits:
             exit_opp["details"]["asset_type"] = prices[exit_opp["symbol"]]["asset_type"]
             logger.warning(f"🚨 SALIDA (MONITOR): {exit_opp['symbol']} -> {exit_opp['details']['reason']}")
@@ -819,6 +820,10 @@ class TradingBot:
                         try:
                             from alpaca.trading.requests import LimitOrderRequest
                             from alpaca.trading.enums import OrderSide, TimeInForce
+
+                            # [PREVENCIÓN DE WASH TRADE] Cancelar stop de venta previo para no generar conflicto de órdenes opuestas
+                            if is_stock_symbol(symbol) and getattr(self, "stop_manager", None):
+                                self.stop_manager.cancel_for_symbol(symbol)
 
                             alpaca_symbol = symbol.replace("-USD", "/USD") if "-USD" in symbol else symbol
                             client_order_id = f"TR2_BUY_{symbol.replace('/', '_').replace('-', '_')}_{datetime.now().strftime('%Y%m%d%H%M%S')}"
@@ -1430,12 +1435,21 @@ def mode_auto(dry_run: bool = False):
     tasks = decide_tasks(now_utc, market_open, next_close, state)
     logger.info(
         f"🗓️ MODO AUTO{' [DRY-RUN]' if dry_run else ''} | Mercado acciones: {'ABIERTO' if market_open else 'CERRADO'} | "
-        f"Escaneo acciones: {tasks['stocks_scan']} | Escaneo cripto/forex: {tasks['daily_24h_scan']} | "
+        f"Escaneo acciones: {tasks['stocks_scan']} | Escaneo pennies: {tasks.get('pennies_scan', False)} | "
+        f"Cierre pennies: {tasks.get('pennies_force_close', False)} | Escaneo cripto: {tasks.get('crypto_scan', False)} | "
         f"Monitor acciones: {tasks['monitor_stocks']} | Monitor cripto: {tasks['monitor_crypto']}"
     )
 
+    # Cierre forzoso intradía para Penny Stocks (15:50 NY - Cero Overnight)
+    if tasks.get("pennies_force_close"):
+        logger.info("⏰ [INTRADÍA] Ejecutando cierre forzoso de Penny Stocks y Warrants (Zero Overnight)...")
+        bot.monitor_exits(include_stocks=True, include_crypto=False, force_pennies_exit=True)
+        if not dry_run:
+            state["pennies_force_close_date"] = tasks["today_ny"]
+            save_state(state)
+
     groups: Set[str] = set()
-    if tasks["stocks_scan"]:
+    if tasks["stocks_scan"] or tasks.get("pennies_scan"):
         groups.add("stocks")
     if tasks.get("crypto_scan", tasks["daily_24h_scan"]):
         groups.add("crypto")
@@ -1449,6 +1463,8 @@ def mode_auto(dry_run: bool = False):
         if not dry_run:
             if tasks["stocks_scan"]:
                 state["stocks_scan_date"] = tasks["today_ny"]
+            if tasks.get("pennies_scan"):
+                state["pennies_scan_date"] = tasks["today_ny"]
             if tasks["daily_24h_scan"]:
                 state["daily_24h_scan_date"] = tasks["today_utc"]
             if tasks.get("crypto_scan"):
