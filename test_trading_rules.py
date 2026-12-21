@@ -601,6 +601,80 @@ class TradingRulesValidationTest(unittest.TestCase):
         self.assertEqual(len(executed), 1)
         self.assertEqual(executed[0]["symbol"], "MBX")
 
+    def test_stock_ratchet_phase1_break_even(self):
+        """Verifica Fase 1: Break-Even al alcanzar +3.5% de ganancia en acciones normales."""
+        rm = RiskManager(100000, in_memory=True)
+        pos = rm.open_position(
+            symbol="AAPL",
+            price=300.0,
+            side="BUY",
+            atr=5.0,
+            spread_pct=0.001,
+            score=7.0,
+            entry_date="2026-12-16T15:45:00",
+            forced_quantity=10,
+            bypass_filters=True
+        )
+        initial_sl = pos.stop_loss
+
+        # Precio sube a +3.67% ($311.00)
+        rm.check_exit_conditions({"AAPL": {"price": 311.0, "atr": 5.0}}, update_trailing=True)
+
+        self.assertEqual(pos.ratchet_stage, "BREAK_EVEN")
+        expected_be = 300.0 * 1.002  # +0.2%
+        self.assertGreaterEqual(pos.stop_loss, expected_be)
+        self.assertGreater(pos.stop_loss, initial_sl)
+
+    def test_stock_ratchet_phase2_profit_lock(self):
+        """Verifica Fase 2: Profit Lock al alcanzar +7.0% en acciones normales (precio >= $5)."""
+        rm = RiskManager(100000, in_memory=True)
+        pos = rm.open_position(
+            symbol="NVDA",
+            price=130.0,
+            side="BUY",
+            atr=3.0,
+            spread_pct=0.001,
+            score=7.0,
+            entry_date="2026-12-11T15:45:00",
+            forced_quantity=20,
+            bypass_filters=True
+        )
+
+        # Precio sube a +7.69% ($140.00)
+        rm.check_exit_conditions({"NVDA": {"price": 140.0, "atr": 3.0}}, update_trailing=True)
+
+        self.assertEqual(pos.ratchet_stage, "PROFIT_LOCK")
+        expected_lock = 130.0 * 1.045  # +4.5% ($135.85)
+        self.assertGreaterEqual(pos.stop_loss, expected_lock)
+
+        # Si el precio retrocede por debajo del stop bloqueado, se dispara salida por Ratchet
+        exits = rm.check_exit_conditions({"NVDA": {"price": 135.0, "atr": 3.0}}, update_trailing=False)
+        self.assertEqual(len(exits), 1)
+        self.assertIn("STOP_LOSS_RATCHET_PROFIT_LOCK", exits[0]["details"]["reason"])
+
+    def test_stock_ratchet_does_not_suffocate_early_trade(self):
+        """Verifica que ganancias tempranas (< 3.5%, ej. COST al +2%) no muevan el stop a Break-Even prematuramente."""
+        rm = RiskManager(100000, in_memory=True)
+        pos = rm.open_position(
+            symbol="COST",
+            price=1000.0,
+            side="BUY",
+            atr=20.0,
+            spread_pct=0.001,
+            score=7.0,
+            entry_date="2026-12-17T15:45:00",
+            forced_quantity=1,
+            bypass_filters=True
+        )
+
+        # Precio sube a +2.0% ($1020.00), menor al umbral de Break-Even de 3.5%
+        rm.check_exit_conditions({"COST": {"price": 1020.0, "atr": 20.0}}, update_trailing=True)
+
+        # No debe haber activado ninguna fase de Ratchet (Break-Even ni Profit Lock)
+        self.assertNotIn(pos.ratchet_stage, ["BREAK_EVEN", "PROFIT_LOCK", "TIGHT_TRAILING"])
+        # El stop sigue por debajo de la entrada ($1000.00), permitiendo que la posición respire
+        self.assertLess(pos.stop_loss, 1000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

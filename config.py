@@ -80,6 +80,20 @@ CRYPTO_CONFIG = {
     "dip_bb_tolerance": 1.08,        # Margen sobre banda inferior (+8% por mayor volatilidad)
     "scan_interval_hours": 4,        # Escanear compras de cripto cada 4 horas en modo auto
     "min_order_usd": 10.0,           # Mínimo nocional exigido por Alpaca para cripto ($10 USD)
+
+    # Ratchet Trailing Stop dinámico (Protección de Ganancias Cripto por Fases)
+    "ratchet_stop": {
+        "enabled": True,
+        # Fase 1: Break-Even (alcanzar +5% de ganancia máxima)
+        "be_trigger_pct": 0.05,
+        "be_lock_pct": 0.005,        # Asegurar +0.5% (cubre spread/comisión)
+        # Fase 2: Profit Lock (alcanzar +10% de ganancia máxima)
+        "lock_trigger_pct": 0.10,
+        "lock_profit_pct": 0.07,     # Bloquear +7.0% de ganancia
+        # Fase 3: Trailing Ceñido (alcanzar +15% de ganancia máxima)
+        "tight_trigger_pct": 0.15,
+        "tight_atr_mult": 1.0,       # Ceñir trailing a 1.0x ATR (en vez del 2.0x normal)
+    }
 }
 
 # ==========================================
@@ -186,7 +200,21 @@ MICROSTRUCTURE_CONFIG = {
         "atr_sl_mult": 2.0,
         "atr_ts_mult": 1.5,
         "take_profit_pct": 0.20,    # Take profit objetivo +20%
-        "max_hold_days": 30         # Dejar correr la tendencia institucional
+        "max_hold_days": 30,        # Dejar correr la tendencia institucional
+
+        # Ratchet Trailing Stop dinámico (Protección de Ganancias para Acciones)
+        "ratchet_stop": {
+            "enabled": True,
+            # Fase 1: Break-Even (alcanzar +3.5% de ganancia máxima)
+            "be_trigger_pct": 0.035,
+            "be_lock_pct": 0.002,       # Asegurar +0.2% (cubre spread/comisión)
+            # Fase 2: Profit Lock (alcanzar +7.0% de ganancia máxima)
+            "lock_trigger_pct": 0.070,
+            "lock_profit_pct": 0.045,   # Bloquear +4.5% de ganancia neta
+            # Fase 3: Trailing Ceñido (alcanzar +12.0% de ganancia máxima)
+            "tight_trigger_pct": 0.120,
+            "tight_atr_mult": 1.0,      # Ceñir trailing a 1.0x ATR desde el máximo
+        }
     },
     "crypto": {
         "max_pos_pct": 0.05,

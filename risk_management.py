@@ -39,6 +39,7 @@ class Position:
     lowest_price: float = 0.0
     last_known_price: float = 0.0
     entry_score: float = 0.0
+    ratchet_stage: str = ""
 
     def to_dict(self):
         return asdict(self)
@@ -48,7 +49,7 @@ class Position:
         # Compatibility with older versions
         if 'lowest_price' not in data:
             data['lowest_price'] = data.get('entry_price', 0.0)
-        return cls(**data)
+        return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
 
 
 # ==========================================
@@ -585,21 +586,65 @@ class RiskManager:
                     sell_reasons.append("INTRADAY_CLOSE (Zero-Overnight Penny)")
                     continue
                 
-                # 1. Trailing Stop Adaptativo (ATR) - solo en el escaneo diario
-                if update_trailing and current_price > pos.highest_price and pos.side == "BUY":
-                    pos.highest_price = current_price
+                # 1. Trailing Stop Adaptativo (ATR) y Ratchet Stop - solo en escaneo con update_trailing=True
+                if update_trailing and pos.side == "BUY":
+                    if current_price > pos.highest_price:
+                        pos.highest_price = current_price
+
+                    max_price = pos.highest_price
+                    max_gain_pct = (max_price - pos.entry_price) / pos.entry_price if pos.entry_price > 0 else 0.0
+
+                    # Ratchet Stop (Protección de Ganancias por Fases para Cripto y otros)
+                    from config import CRYPTO_CONFIG
+                    crypto_ratchet = CRYPTO_CONFIG.get("ratchet_stop", {}) if pos.asset_type == "crypto" else {}
+                    ratchet_cfg = rules.get("ratchet_stop", crypto_ratchet)
+
+                    if ratchet_cfg.get("enabled", False):
+                        # Fase 3: Trailing Ceñido (>= 15% de ganancia máxima alcanzada)
+                        if max_gain_pct >= ratchet_cfg.get("tight_trigger_pct", 0.15):
+                            tight_mult = ratchet_cfg.get("tight_atr_mult", 1.0)
+                            safe_atr = current_atr if current_atr > 0 else pos.atr_at_entry
+                            tight_sl = max_price - (safe_atr * tight_mult)
+                            min_lock = pos.entry_price * (1.0 + ratchet_cfg.get("lock_profit_pct", 0.07))
+                            target_sl = max(tight_sl, min_lock)
+                            if target_sl > pos.stop_loss:
+                                pos.stop_loss = target_sl
+                                pos.ratchet_stage = "TIGHT_TRAILING"
+                                pos.trailing_stop_triggered = max_price
+                        # Fase 2: Profit Lock (>= 10% de ganancia máxima alcanzada)
+                        elif max_gain_pct >= ratchet_cfg.get("lock_trigger_pct", 0.10):
+                            target_sl = pos.entry_price * (1.0 + ratchet_cfg.get("lock_profit_pct", 0.07))
+                            if target_sl > pos.stop_loss:
+                                pos.stop_loss = target_sl
+                                pos.ratchet_stage = "PROFIT_LOCK"
+                                pos.trailing_stop_triggered = max_price
+                        # Fase 1: Break-Even (>= 5% de ganancia máxima alcanzada)
+                        elif max_gain_pct >= ratchet_cfg.get("be_trigger_pct", 0.05):
+                            target_sl = pos.entry_price * (1.0 + ratchet_cfg.get("be_lock_pct", 0.005))
+                            if target_sl > pos.stop_loss:
+                                pos.stop_loss = target_sl
+                                pos.ratchet_stage = "BREAK_EVEN"
+                                pos.trailing_stop_triggered = max_price
+
+                    # Trailing Stop Chandelier Estándar (ATR) si está habilitado globalmente
                     if RISK_CONFIG.get("trailing_stop_enabled", True):
                         safe_atr = current_atr if current_atr > 0 else pos.atr_at_entry
-                        ts_dist = safe_atr * rules["atr_ts_mult"]
-                        new_trailing_sl = pos.highest_price - ts_dist
-                        
+                        ts_dist = safe_atr * rules.get("atr_ts_mult", 2.0)
+                        new_trailing_sl = max_price - ts_dist
+
                         # El stop solo sube
                         if new_trailing_sl > pos.stop_loss:
                             pos.stop_loss = new_trailing_sl
-                            
-                # 2. Evaluar Stop Loss (Fijo inicial o Trailing actual)
+                            if not pos.ratchet_stage:
+                                pos.ratchet_stage = "TRAILING_ATR"
+                            pos.trailing_stop_triggered = max_price
+
+                # 2. Evaluar Stop Loss (Fijo inicial, Trailing actual o Ratchet Lock)
                 if pos.side == "BUY" and current_price <= pos.stop_loss:
-                    sell_reasons.append(f"STOP_LOSS_ATR (Trigger en ${pos.stop_loss:.4f})")
+                    if pos.ratchet_stage:
+                        sell_reasons.append(f"STOP_LOSS_RATCHET_{pos.ratchet_stage} (Trigger en ${pos.stop_loss:.4f})")
+                    else:
+                        sell_reasons.append(f"STOP_LOSS_ATR (Trigger en ${pos.stop_loss:.4f})")
                     
                 # 3. Take Profit (Mantenemos Fijo para asegurar salidas)
                 elif pos.side == "BUY" and current_price >= pos.take_profit:

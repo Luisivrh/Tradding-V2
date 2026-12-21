@@ -210,6 +210,102 @@ class TestCryptoTrading(unittest.TestCase):
                     validated = bot.validate_signals_with_context([opp_stock])
                     self.assertEqual(len(validated), 0)  # Rechazado por debilidad relativa vs SPY
 
+    def test_crypto_ratchet_phase1_break_even(self):
+        """Verifica Fase 1: Break-Even al alcanzar +5% de ganancia en cripto."""
+        rm = RiskManager(100000, in_memory=True)
+        pos = rm.open_position(
+            symbol="DOGE-USD",
+            price=0.0447,
+            side="BUY",
+            atr=0.002,
+            spread_pct=0.001,
+            score=7.0,
+            entry_date="2026-12-15T12:00:00",
+            forced_quantity=1000,
+            bypass_filters=True
+        )
+        initial_sl = pos.stop_loss
+
+        # Precio sube a +5.15% ($0.0470)
+        rm.check_exit_conditions({"DOGE-USD": {"price": 0.0470, "atr": 0.002}}, update_trailing=True)
+
+        self.assertEqual(pos.ratchet_stage, "BREAK_EVEN")
+        expected_be = 0.0447 * 1.005  # +0.5%
+        self.assertGreaterEqual(pos.stop_loss, expected_be)
+        self.assertGreater(pos.stop_loss, initial_sl)
+
+    def test_crypto_ratchet_phase2_profit_lock(self):
+        """Verifica Fase 2: Profit Lock al alcanzar +10% de ganancia en cripto (caso DOGE)."""
+        rm = RiskManager(100000, in_memory=True)
+        pos = rm.open_position(
+            symbol="DOGE-USD",
+            price=0.0447,
+            side="BUY",
+            atr=0.0025,
+            spread_pct=0.001,
+            score=7.0,
+            entry_date="2026-12-15T12:00:00",
+            forced_quantity=1000,
+            bypass_filters=True
+        )
+
+        # Precio sube a +11.86% ($0.0500)
+        rm.check_exit_conditions({"DOGE-USD": {"price": 0.0500, "atr": 0.0025}}, update_trailing=True)
+
+        self.assertEqual(pos.ratchet_stage, "PROFIT_LOCK")
+        expected_lock = 0.0447 * 1.07  # +7.0%
+        self.assertGreaterEqual(pos.stop_loss, expected_lock)
+
+        # Si el precio retrocede por debajo del stop bloqueado, se dispara salida por Ratchet
+        exits = rm.check_exit_conditions({"DOGE-USD": {"price": 0.0470, "atr": 0.0025}}, update_trailing=False)
+        self.assertEqual(len(exits), 1)
+        self.assertIn("STOP_LOSS_RATCHET_PROFIT_LOCK", exits[0]["details"]["reason"])
+
+    def test_crypto_ratchet_phase3_tight_trailing(self):
+        """Verifica Fase 3: Trailing Ceñido (1.0x ATR) al alcanzar +15% de ganancia."""
+        rm = RiskManager(100000, in_memory=True)
+        pos = rm.open_position(
+            symbol="DOGE-USD",
+            price=0.0447,
+            side="BUY",
+            atr=0.0010,
+            spread_pct=0.001,
+            score=7.0,
+            entry_date="2026-12-15T12:00:00",
+            forced_quantity=1000,
+            bypass_filters=True
+        )
+
+        # Precio sube a +16.33% ($0.0520)
+        rm.check_exit_conditions({"DOGE-USD": {"price": 0.0520, "atr": 0.0010}}, update_trailing=True)
+
+        self.assertEqual(pos.ratchet_stage, "TIGHT_TRAILING")
+        # Trailing ceñido a 1.0x ATR desde el máximo: 0.0520 - 0.0010 = 0.0510
+        self.assertAlmostEqual(pos.stop_loss, 0.0510, places=4)
+
+    def test_crypto_ratchet_stop_never_moves_down(self):
+        """Verifica que el Stop Loss de cripto nunca baje al retroceder el precio."""
+        rm = RiskManager(100000, in_memory=True)
+        pos = rm.open_position(
+            symbol="DOGE-USD",
+            price=0.0447,
+            side="BUY",
+            atr=0.0025,
+            spread_pct=0.001,
+            score=7.0,
+            entry_date="2026-12-15T12:00:00",
+            forced_quantity=1000,
+            bypass_filters=True
+        )
+
+        # Sube a +12% y bloquea en Fase 2
+        rm.check_exit_conditions({"DOGE-USD": {"price": 0.0500, "atr": 0.0025}}, update_trailing=True)
+        locked_sl = pos.stop_loss
+
+        # Retrocede a $0.0490 con ATR mayor
+        rm.check_exit_conditions({"DOGE-USD": {"price": 0.0490, "atr": 0.0030}}, update_trailing=True)
+        self.assertEqual(pos.stop_loss, locked_sl)
+
 
 if __name__ == "__main__":
     unittest.main()
