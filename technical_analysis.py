@@ -497,8 +497,9 @@ class SignalAnalyzer:
         action = None
         if absolute_score >= min_buy_threshold:
             action = "BUY"
-        elif absolute_score <= sell_threshold and not self.is_speculative:
-            # En modo especulativo, nunca vender por oscilación de score bajo; las salidas las gestiona SL/TP/Trailing/MaxHold
+        elif absolute_score <= sell_threshold and not self.is_speculative and not is_crypto:
+            # En modo especulativo y cripto, nunca vender por oscilación de score bajo;
+            # las salidas las gestiona SL/TP/Trailing/Ratchet Stop/MaxHold
             action = "SELL"
             
         # Si está en modo calibración especulativa, marcamos el flag para que main.py intercepte y documente

@@ -177,7 +177,7 @@ class DataFetcher:
             try:
                 logger.info(f"Descargando datos de cripto desde Binance: {symbol} ({timeframe})")
                 market = symbol.replace("-USD", "/USDT")
-                limit = 500 if timeframe == "4h" else self.days_history
+                limit = 1000 if timeframe == "4h" else self.days_history
                 ohlcv = self.binance.fetch_ohlcv(market, timeframe=timeframe, limit=limit)
                 if ohlcv and len(ohlcv) > 0:
                     df = pd.DataFrame(
@@ -202,7 +202,7 @@ class DataFetcher:
                 from datetime import timezone
                 if timeframe == "4h":
                     alpaca_tf = TimeFrame(4, TimeFrameUnit.Hour)
-                    start_dt = datetime.now(timezone.utc) - timedelta(days=90)
+                    start_dt = datetime.now(timezone.utc) - timedelta(days=180)
                 else:
                     alpaca_tf = TimeFrame.Day
                     start_dt = datetime.now(timezone.utc) - timedelta(days=self.days_history)

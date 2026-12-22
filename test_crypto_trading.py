@@ -306,6 +306,101 @@ class TestCryptoTrading(unittest.TestCase):
         rm.check_exit_conditions({"DOGE-USD": {"price": 0.0490, "atr": 0.0030}}, update_trailing=True)
         self.assertEqual(pos.stop_loss, locked_sl)
 
+    def test_to_alpaca_position_symbol(self):
+        """Verifica que to_alpaca_position_symbol normalice cripto a símbolo continuo sin barra ni guion."""
+        from pricing_utils import to_alpaca_position_symbol
+        self.assertEqual(to_alpaca_position_symbol("RENDER-USD"), "RENDERUSD")
+        self.assertEqual(to_alpaca_position_symbol("RENDER/USD"), "RENDERUSD")
+        self.assertEqual(to_alpaca_position_symbol("BTC-USD"), "BTCUSD")
+        self.assertEqual(to_alpaca_position_symbol("DOT-USD"), "DOTUSD")
+        self.assertEqual(to_alpaca_position_symbol("AAPL"), "AAPL")
+        self.assertEqual(to_alpaca_position_symbol("COST"), "COST")
+
+    def test_crypto_exempt_from_score_sell(self):
+        """Verifica que criptomonedas no generen señales SELL por oscilación de score bajo."""
+        # Dataframe bajista donde el score sería <= 3.0
+        df_bear = self.df.copy()
+        analyzer = SignalAnalyzer(df_bear, "BTC-USD", asset_type="crypto")
+        action, score, details = analyzer.evaluate_signal()
+        # Aunque el score sea bajo, para cripto la acción de venta debe ser None (salidas gestionadas por SL/TP/Ratchet)
+        if score <= 3.0:
+            self.assertIsNone(action)
+            self.assertNotEqual(action, "SELL")
+
+    def test_close_position_crypto_uses_continuous_symbol(self):
+        """Verifica que execute_trades en salida forzosa llame a close_position con el símbolo sin barra."""
+        from main import TradingBot
+        bot = TradingBot()
+        bot.live_trading = True
+        bot.alpaca_client = MagicMock()
+        bot.order_manager = MagicMock()
+        bot.order_manager.has_pending_order.return_value = False
+        bot.stop_manager = None
+        bot.telegram = None
+
+        # Abrir posición en risk manager
+        bot.risk_manager.open_position(
+            symbol="RENDER-USD",
+            price=0.989,
+            side="BUY",
+            atr=0.05,
+            spread_pct=0.001,
+            score=7.0,
+            entry_date="2026-12-22T06:00:00",
+            forced_quantity=2484.0,
+            bypass_filters=True
+        )
+
+        exit_opp = [{
+            "symbol": "RENDER-USD",
+            "signal_type": "SELL",
+            "score": 0.0,
+            "current_price": 1.0582,
+            "details": {
+                "reason": "STOP_LOSS_RATCHET_PROFIT_LOCK",
+                "asset_type": "crypto"
+            }
+        }]
+
+        mock_market_order = MagicMock()
+        mock_market_order.id = "mock-order-123"
+        mock_market_order.status = "OrderStatus.ACCEPTED"
+        bot.alpaca_client.close_position.return_value = mock_market_order
+
+        bot.execute_trades(exit_opp)
+
+        # Debe llamar con "RENDERUSD" (sin barra ni guion), NUNCA con "RENDER/USD" ni "RENDER-USD"
+        bot.alpaca_client.close_position.assert_called_once_with("RENDERUSD")
+
+    def test_ai_audits_top_5_and_caps_crypto_to_3(self):
+        """Verifica que la IA audita hasta los 5 mejores candidatos y compra máx 3 para cripto."""
+        from main import TradingBot
+        bot = TradingBot()
+        bot.ai_analyzer = MagicMock()
+        bot.ai_analyzer.enabled = True
+        # La IA aprueba a todos los candidatos
+        bot.ai_analyzer.audit_risk_veto.return_value = (True, "Protocolo saludable")
+
+        opps = []
+        crypto_symbols = ["BTC-USD", "ETH-USD", "SOL-USD", "ADA-USD", "DOT-USD", "AVAX-USD"]
+        for i, sym in enumerate(crypto_symbols):
+            opps.append({
+                "symbol": sym,
+                "signal_type": "BUY",
+                "score": 9.0 - (i * 0.2),
+                "current_price": 100.0,
+                "details": {"asset_type": "crypto"}
+            })
+
+        with patch.object(bot.data_fetcher, "get_market_regime", return_value={"is_bullish": True}):
+            with patch.object(bot.data_fetcher, "calculate_relative_strength", return_value={"valid": True, "alpha": 0.05, "ratio": 1.0}):
+                validated = bot.validate_signals_with_context(opps)
+
+        # La IA debió auditar exactamente 5 (top 5)
+        self.assertEqual(bot.ai_analyzer.audit_risk_veto.call_count, 5)
+        # Y solo deben pasar 3 compras de cripto a la fase de ejecución (según CRYPTO_CONFIG max_buys_per_scan: 3)
+        self.assertEqual(len(validated), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

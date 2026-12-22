@@ -26,7 +26,7 @@ import json
 import codecs
 import pandas as pd
 
-from pricing_utils import round_order_price, resolve_exit_price
+from pricing_utils import round_order_price, resolve_exit_price, to_alpaca_position_symbol, is_crypto_symbol
 from order_manager import OrderManager
 from protective_stops import ProtectiveStopManager, is_stock_symbol
 from date_utils import parse_iso_datetime
@@ -42,7 +42,7 @@ from config import (
     RISK_CONFIG, SIGNAL_CONFIG, BROKERS_CONFIG, MICROSTRUCTURE_CONFIG,
     MARKET_REGIME_CONFIG, SPECULATIVE_CONFIG, CRYPTO_CONFIG,
     RELATIVE_STRENGTH_CONFIG, CIRCUIT_BREAKER_CONFIG, SCHEDULE_CONFIG,
-    print_config
+    AI_CONFIG, print_config
 )
 from data_fetcher import DataFetcher, DataPreprocessor
 from technical_analysis import SignalAnalyzer
@@ -592,18 +592,18 @@ class TradingBot:
                 self.validation_log.append(msg)
         
         # [FASE 3] Comité de Riesgo de IA (Poder de Veto)
-        # Se auditan exclusivamente los top candidatos BUY validados técnicamente (por defecto 5)
+        # Se auditan con IA los mejores candidatos BUY validados técnicamente (por defecto top 5)
         buy_candidates = [opp for opp in validated if opp["signal_type"] == "BUY"]
         other_candidates = [opp for opp in validated if opp["signal_type"] != "BUY"]
 
         buy_candidates.sort(key=lambda x: x["score"], reverse=True)
 
         final_approved_buys = []
-        max_buys_to_audit = RISK_CONFIG.get("max_buys_per_scan", 5)
+        max_ai_audits = AI_CONFIG.get("max_audits_per_scan", 5)
 
         if buy_candidates and getattr(self, "ai_analyzer", None) and self.ai_analyzer.enabled:
-            logger.info(f"\n🧠 Auditando riesgo fundamental con IA para los mejores {min(len(buy_candidates), max_buys_to_audit)} candidatos BUY...")
-            for opp in buy_candidates[:max_buys_to_audit]:
+            logger.info(f"\n🧠 Auditando riesgo fundamental con IA para los mejores {min(len(buy_candidates), max_ai_audits)} candidatos BUY...")
+            for opp in buy_candidates[:max_ai_audits]:
                 sym = opp["symbol"]
                 atype = opp.get("details", {}).get("asset_type", "normal")
                 score = float(opp.get("score", 0.0))
@@ -627,9 +627,20 @@ class TradingBot:
                     except Exception as e_tg:
                         logger.warning(f"Error enviando veredicto IA a Telegram para {sym}: {e_tg}")
         else:
-            final_approved_buys = buy_candidates[:max_buys_to_audit]
+            final_approved_buys = buy_candidates[:max_ai_audits]
 
-        validated = final_approved_buys + other_candidates
+        # Separar candidatos aprobados por tipo y aplicar cupos específicos de compra por escaneo
+        approved_crypto = [
+            opp for opp in final_approved_buys 
+            if opp.get("details", {}).get("asset_type") == "crypto" or is_crypto_symbol(opp.get("symbol", ""))
+        ]
+        approved_stocks = [opp for opp in final_approved_buys if opp not in approved_crypto]
+
+        max_crypto_buys = CRYPTO_CONFIG.get("max_buys_per_scan", 3)
+        max_stock_buys = RISK_CONFIG.get("max_buys_per_scan", 5)
+
+        selected_buys = approved_crypto[:max_crypto_buys] + approved_stocks[:max_stock_buys]
+        validated = selected_buys + other_candidates
         logger.info("")
         return validated
     
@@ -1024,11 +1035,12 @@ class TradingBot:
                                 
                                 if not skip_new_order:
                                     if total_qty_to_sell < 1.0 or "STOP" in reason or "TAKE_PROFIT" in reason or "MAX_TIME" in reason:
-                                        logger.info(f"Liquidando posición completa en Alpaca (Zero-Dust) para {alpaca_symbol}...")
+                                        alpaca_pos_symbol = to_alpaca_position_symbol(symbol)
+                                        logger.info(f"Liquidando posición completa en Alpaca (Zero-Dust) para {alpaca_pos_symbol}...")
                                         try:
-                                            market_order = self.alpaca_client.close_position(alpaca_symbol)
+                                            market_order = self.alpaca_client.close_position(alpaca_pos_symbol)
                                             status_str = str(getattr(market_order, 'status', 'accepted')).lower()
-                                            logger.info(f"✅ Orden de cierre enviada a Alpaca: {alpaca_symbol} (ID: {getattr(market_order, 'id', 'N/A')}, Estado: {status_str})")
+                                            logger.info(f"✅ Orden de cierre enviada a Alpaca: {alpaca_pos_symbol} (ID: {getattr(market_order, 'id', 'N/A')}, Estado: {status_str})")
                                             
                                             if "filled" in status_str and "partially" not in status_str:
                                                 filled_p = float(getattr(market_order, 'filled_avg_price', None) or limit_price)

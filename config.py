@@ -80,6 +80,7 @@ CRYPTO_CONFIG = {
     "dip_bb_tolerance": 1.08,        # Margen sobre banda inferior (+8% por mayor volatilidad)
     "scan_interval_hours": 4,        # Escanear compras de cripto cada 4 horas en modo auto
     "min_order_usd": 10.0,           # Mínimo nocional exigido por Alpaca para cripto ($10 USD)
+    "max_buys_per_scan": 3,          # Máximo de compras de cripto por escaneo (evita sobreexposición)
 
     # Ratchet Trailing Stop dinámico (Protección de Ganancias Cripto por Fases)
     "ratchet_stop": {
@@ -247,7 +248,7 @@ RISK_CONFIG = {
         "crypto": 5,
         "forex": 5
     },
-    "max_buys_per_scan": 5,         # Máximo de candidatos BUY auditados por IA y ejecutados por escaneo
+    "max_buys_per_scan": 5,         # Máximo de candidatos BUY auditados y ejecutados para acciones por escaneo
     "max_drawdown": 0.15,           # Detener si pierde 15% del capital
 
     # Los Stops fijos ya no se usan directamente, se usa ATR.
@@ -304,7 +305,7 @@ SCHEDULE_CONFIG = {
     "pennies_force_close_time": "15:50",  # Hora NY de cierre forzoso intradía para penny stocks (cero overnight)
     "min_minutes_before_close": 5,        # No escanear si faltan menos minutos para el cierre
     "daily_24h_scan_time_utc": "00:05",   # Escaneo diario de cripto y forex (hora UTC)
-    "crypto_scan_interval_hours": 2,      # Intervalo entre escaneos de compras de cripto (reducido a 2h)
+    "crypto_scan_interval_hours": 4,      # Intervalo entre escaneos de compras de cripto (sincronizado con velas de 4h)
     "state_file": "scheduler_state.json",
     # Stops de protección en Alpaca (opción A)
     "protective_stops_enabled": True,
@@ -320,6 +321,7 @@ AI_CONFIG = {
     "use_for_validation": True,    # Validar señales con IA
     "use_for_news": True,           # Analizar noticias
     "sentiment_impact": 0.15,       # Impacto del sentimiento (15%) para no hundir señales técnicas con 5.0 neutral
+    "max_audits_per_scan": 5,       # Auditar con IA hasta los 5 mejores candidatos técnicos
 }
 
 # ==========================================

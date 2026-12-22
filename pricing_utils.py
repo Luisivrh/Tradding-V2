@@ -77,3 +77,18 @@ def normalize_crypto_symbol(symbol: str) -> str:
     if sym_clean.endswith("USD") and len(sym_clean) > 3:
         return f"{sym_clean[:-3]}-USD"
     return symbol
+
+
+def to_alpaca_position_symbol(symbol: str) -> str:
+    """
+    Convierte el símbolo al formato requerido por los endpoints REST de posición en Alpaca
+    (DELETE /v2/positions/{symbol_or_asset_id} y GET /v2/positions/{symbol_or_asset_id}).
+    - Para criptomonedas: elimina barras y guiones (ej. 'RENDER-USD' -> 'RENDERUSD', 'BTC/USD' -> 'BTCUSD').
+    - Para acciones / ETFs: se mantiene idéntico (ej. 'AAPL' -> 'AAPL').
+    """
+    if not symbol:
+        return ""
+    if is_crypto_symbol(symbol):
+        return symbol.upper().replace("-", "").replace("/", "")
+    return symbol
+
