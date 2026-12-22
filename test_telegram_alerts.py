@@ -93,6 +93,8 @@ class TestTelegramAlerts(unittest.TestCase):
         """Verifica que si ocurre una excepción en execute_trades, se alerte vía send_error."""
         from main import TradingBot
         bot = TradingBot(dry_run=False)
+        bot.risk_manager.in_memory = True
+        bot.risk_manager.positions.clear()
         bot.telegram = MagicMock()
         bot.telegram.enabled = True
 
@@ -134,6 +136,8 @@ class TestTelegramAlerts(unittest.TestCase):
         """Verifica que si close_position lanza una excepción, se alerte a Telegram vía send_error."""
         from main import TradingBot
         bot = TradingBot(dry_run=False)
+        bot.risk_manager.in_memory = True
+        bot.risk_manager.positions.clear()
         bot.live_trading = True
         bot.alpaca_client = MagicMock()
         bot.order_manager = MagicMock()

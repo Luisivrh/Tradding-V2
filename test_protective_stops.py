@@ -376,7 +376,8 @@ class TestCryptoStopExclusion(_Base):
 class TestWashTradePreventionOnBuy(_Base):
     def test_cancels_stop_before_sending_buy(self):
         from main import TradingBot
-        bot = TradingBot(dry_run=False)
+        bot = TradingBot(dry_run=True)
+        bot.risk_manager.positions.clear()
         bot.live_trading = True
         bot.alpaca_client = MagicMock()
         mock_order = MagicMock()

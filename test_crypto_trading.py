@@ -327,10 +327,39 @@ class TestCryptoTrading(unittest.TestCase):
             self.assertIsNone(action)
             self.assertNotEqual(action, "SELL")
 
+    def test_crypto_does_not_tighten_stop_loss_in_loss(self):
+        """Verifica que posiciones de cripto en pérdida o < +5% no recorten su Stop Loss inicial (3.0x ATR)."""
+        rm = RiskManager(100000, in_memory=True)
+        pos = rm.open_position(
+            symbol="AVAX-USD",
+            price=5.70,
+            side="BUY",
+            atr=0.20,
+            spread_pct=0.001,
+            score=7.5,
+            entry_date="2026-12-22T00:00:00",
+            forced_quantity=100,
+            bypass_filters=True
+        )
+        initial_sl = pos.stop_loss
+        expected_sl = 5.70 - (0.20 * 3.0)  # 3.0x ATR inicial = 5.10
+        self.assertAlmostEqual(initial_sl, expected_sl, places=4)
+
+        # Precio cae a $5.50 (-3.5% en pérdida) y se evalúa con update_trailing=True
+        exits = rm.check_exit_conditions({"AVAX-USD": {"price": 5.50, "atr": 0.20}}, update_trailing=True)
+
+        # No debe haber salida forzosa (5.50 > 5.10)
+        self.assertEqual(len(exits), 0)
+        # El stop loss NO debe haberse movido hacia arriba ni recortado el margen
+        self.assertEqual(pos.stop_loss, initial_sl)
+        # La etapa de ratchet no debe ser TRAILING_ATR
+        self.assertEqual(pos.ratchet_stage, "")
+
     def test_close_position_crypto_uses_continuous_symbol(self):
         """Verifica que execute_trades en salida forzosa llame a close_position con el símbolo sin barra."""
         from main import TradingBot
-        bot = TradingBot()
+        bot = TradingBot(dry_run=True)
+        bot.risk_manager.positions.clear()
         bot.live_trading = True
         bot.alpaca_client = MagicMock()
         bot.order_manager = MagicMock()
@@ -406,7 +435,8 @@ class TestCryptoTrading(unittest.TestCase):
     def test_validate_signals_rejects_already_open_and_full_capacity(self):
         """Verifica que si un activo ya está abierto o el cupo está lleno, se rechace antes de pasar a la IA."""
         from main import TradingBot
-        bot = TradingBot()
+        bot = TradingBot(dry_run=True)
+        bot.risk_manager.positions.clear()
         bot.ai_analyzer = MagicMock()
         bot.ai_analyzer.enabled = True
 

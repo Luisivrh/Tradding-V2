@@ -220,7 +220,7 @@ MICROSTRUCTURE_CONFIG = {
     "crypto": {
         "max_pos_pct": 0.05,
         "max_spread_pct": 0.03,
-        "atr_sl_mult": 2.5,
+        "atr_sl_mult": 3.0,             # Stop Loss inicial a 3.0x ATR para absorber volatilidad en rebotes Buy-the-Dip
         "atr_ts_mult": 2.0,
         "take_profit_pct": 0.20,
         "max_hold_days": 14
