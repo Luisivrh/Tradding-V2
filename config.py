@@ -399,8 +399,8 @@ TIMEFRAMES = {
 # ==========================================
 # ESTRATEGIA (Combina todo)
 # ==========================================
-STRATEGY_NAME = "MultiTF_Risk_Managed_v1"
-STRATEGY_VERSION = "1.0"
+STRATEGY_NAME = "AlphaPulse Pro"
+STRATEGY_VERSION = "2.3.0"
 
 def print_config():
     """Imprime la configuración actual para debugging."""

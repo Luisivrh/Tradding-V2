@@ -375,7 +375,9 @@ class TestCryptoTrading(unittest.TestCase):
     def test_ai_audits_top_5_and_caps_crypto_to_3(self):
         """Verifica que la IA audita hasta los 5 mejores candidatos y compra máx 3 para cripto."""
         from main import TradingBot
-        bot = TradingBot()
+        bot = TradingBot(dry_run=True)
+        bot.risk_manager.positions.clear()
+        bot.risk_manager.current_capital = 50000.0
         bot.ai_analyzer = MagicMock()
         bot.ai_analyzer.enabled = True
         # La IA aprueba a todos los candidatos
@@ -400,6 +402,33 @@ class TestCryptoTrading(unittest.TestCase):
         self.assertEqual(bot.ai_analyzer.audit_risk_veto.call_count, 5)
         # Y solo deben pasar 3 compras de cripto a la fase de ejecución (según CRYPTO_CONFIG max_buys_per_scan: 3)
         self.assertEqual(len(validated), 3)
+
+    def test_validate_signals_rejects_already_open_and_full_capacity(self):
+        """Verifica que si un activo ya está abierto o el cupo está lleno, se rechace antes de pasar a la IA."""
+        from main import TradingBot
+        bot = TradingBot()
+        bot.ai_analyzer = MagicMock()
+        bot.ai_analyzer.enabled = True
+
+        # Abrir 5 posiciones en crypto para llenar el cupo
+        for sym in ["BTC-USD", "ETH-USD", "SOL-USD", "ADA-USD", "DOT-USD"]:
+            bot.risk_manager.open_position(
+                symbol=sym, price=100.0, side="BUY", atr=5.0, spread_pct=0.001,
+                score=8.0, entry_date="2026-12-22T00:00:00", forced_quantity=10.0, bypass_filters=True
+            )
+
+        # Caso 1: Intentar comprar ADA-USD (ya existe en portafolio)
+        opp_existing = [{"symbol": "ADA-USD", "signal_type": "BUY", "score": 9.5, "current_price": 0.13, "details": {"asset_type": "crypto"}}]
+        validated = bot.validate_signals_with_context(opp_existing)
+        self.assertEqual(len(validated), 0)
+        # La IA no debe haber sido consultada
+        bot.ai_analyzer.audit_risk_veto.assert_not_called()
+
+        # Caso 2: Intentar comprar AVAX-USD (nuevo pero cupo de 5 criptos lleno)
+        opp_new = [{"symbol": "AVAX-USD", "signal_type": "BUY", "score": 9.5, "current_price": 5.7, "details": {"asset_type": "crypto"}}]
+        validated_new = bot.validate_signals_with_context(opp_new)
+        self.assertEqual(len(validated_new), 0)
+        bot.ai_analyzer.audit_risk_veto.assert_not_called()
 
 
 if __name__ == "__main__":

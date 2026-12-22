@@ -117,6 +117,63 @@ class TestTelegramAlerts(unittest.TestCase):
                 self.assertIn("MBX", call_kwargs["context"])
                 self.assertIn("Fallo simulado en broker", call_kwargs["error_msg"])
 
+    def test_send_version_update_alert(self):
+        """Verifica que send_version_update_alert formatee versión y detalles."""
+        bot = TelegramNotifier()
+        with patch.object(bot, "send_message", return_value=True) as mock_send:
+            res = bot.send_version_update_alert(version="2.3.0", strategy_name="AlphaPulse Pro", details="Prueba de update")
+            self.assertTrue(res)
+            self.assertTrue(mock_send.called)
+            msg = mock_send.call_args[0][0]
+            self.assertIn("NUEVA VERSIÓN DESPLEGADA", msg)
+            self.assertIn("AlphaPulse Pro", msg)
+            self.assertIn("v2.3.0", msg)
+            self.assertIn("Prueba de update", msg)
+
+    def test_close_position_error_notifies_telegram(self):
+        """Verifica que si close_position lanza una excepción, se alerte a Telegram vía send_error."""
+        from main import TradingBot
+        bot = TradingBot(dry_run=False)
+        bot.live_trading = True
+        bot.alpaca_client = MagicMock()
+        bot.order_manager = MagicMock()
+        bot.order_manager.has_pending_order.return_value = False
+        bot.stop_manager = None
+        bot.telegram = MagicMock()
+        bot.telegram.enabled = True
+
+        bot.risk_manager.open_position(
+            symbol="DOT-USD",
+            price=0.55,
+            side="BUY",
+            atr=0.03,
+            spread_pct=0.001,
+            score=7.0,
+            entry_date="2026-12-21T12:00:00",
+            forced_quantity=4000.0,
+            bypass_filters=True
+        )
+
+        exit_opp = [{
+            "symbol": "DOT-USD",
+            "signal_type": "SELL",
+            "score": 0.0,
+            "current_price": 0.52,
+            "details": {
+                "reason": "STOP_LOSS_ATR",
+                "asset_type": "crypto"
+            }
+        }]
+
+        bot.alpaca_client.close_position.side_effect = Exception("Not Found (404)")
+
+        bot.execute_trades(exit_opp)
+
+        self.assertTrue(bot.telegram.send_error.called)
+        call_kwargs = bot.telegram.send_error.call_args[1]
+        self.assertIn("DOT-USD", call_kwargs["context"])
+        self.assertIn("Not Found (404)", call_kwargs["error_msg"])
+
 
 if __name__ == "__main__":
     unittest.main()

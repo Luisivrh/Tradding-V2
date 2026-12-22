@@ -3,7 +3,7 @@ import requests
 import logging
 from datetime import datetime
 from typing import Optional
-from config import TELEGRAM_TOKEN, TELEGRAM_CHAT_ID
+from config import TELEGRAM_TOKEN, TELEGRAM_CHAT_ID, STRATEGY_NAME, STRATEGY_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +17,21 @@ class TelegramNotifier:
         
         if not self.enabled:
             logger.info("Telegram Notifier: Deshabilitado (Faltan credenciales en .env)")
+
+    def send_version_update_alert(self, version: str = STRATEGY_VERSION, strategy_name: str = STRATEGY_NAME, details: str = "") -> bool:
+        """Envía una notificación cuando el bot se inicializa con una nueva versión."""
+        hora = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        safe_name = html.escape(str(strategy_name))
+        safe_ver = html.escape(str(version))
+        safe_details = html.escape(str(details)) if details else "Nueva versión desplegada y en ejecución."
+        msg = (
+            f"🚀 <b>NUEVA VERSIÓN DESPLEGADA</b> 🚀\n\n"
+            f"<b>Sistema:</b> {safe_name}\n"
+            f"<b>Versión:</b> <code>v{safe_ver}</code>\n"
+            f"<b>Fecha/Hora:</b> {hora}\n\n"
+            f"<b>Novedades y Ajustes:</b>\n<i>{safe_details}</i>"
+        )
+        return self.send_message(msg)
 
     def send_message(self, message: str) -> bool:
         """Envía un mensaje de texto al chat configurado."""
@@ -128,7 +143,7 @@ class TelegramNotifier:
             f"<b>ATR:</b> ${atr:.4f}\n"
             f"<b>Spread:</b> {spread*100:.2f}%\n"
             f"<b>Hora:</b> {hora}\n\n"
-            f"<i>Modo: {tipo_ejecucion}</i>"
+            f"<i>{STRATEGY_NAME} v{STRATEGY_VERSION} | Modo: {tipo_ejecucion}</i>"
         )
         self.send_message(msg)
 
@@ -175,7 +190,7 @@ class TelegramNotifier:
             f"<b>ATR Actual:</b> ${atr:.4f}\n"
             f"<b>Spread Salida:</b> {spread*100:.2f}%\n"
             f"<b>Hora:</b> {hora}\n\n"
-            f"<i>Modo: {tipo_ejecucion}</i>"
+            f"<i>{STRATEGY_NAME} v{STRATEGY_VERSION} | Modo: {tipo_ejecucion}</i>"
         )
         self.send_message(msg)
 
@@ -207,7 +222,8 @@ class TelegramNotifier:
 
         msg = (
             f"📊 <b>REPORTE DE ESCANEO COMPLETADO</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━\n\n"
+            f"━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Sistema:</b> {STRATEGY_NAME} <code>v{STRATEGY_VERSION}</code>\n\n"
             f"<b>Resumen de Operaciones:</b>\n"
             f"• Señales encontradas: {detected}\n"
             f"• Trades ejecutados: {executed}\n"

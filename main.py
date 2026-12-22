@@ -518,8 +518,39 @@ class TradingBot:
                             b_sma = market_regime.get("sma", 0.0)
                             reasons.append(f"Régimen de Mercado Bajista ({b_sym} ${b_p:.2f} < SMA{sma_p} ${b_sma:.2f})")
 
+                # Validación de posición ya existente en portafolio (evita recompras y alertas duplicadas)
+                sym = opp["symbol"]
+                if sym in self.risk_manager.positions and len(self.risk_manager.positions[sym]) > 0:
+                    pos_list = self.risk_manager.positions[sym]
+                    total_shares = sum(p.quantity for p in pos_list)
+                    total_val = sum(p.quantity * opp.get("current_price", 0.0) for p in pos_list)
+                    if not (atype == "normal" and (total_shares < 1.0 or total_val < 100.0)):
+                        is_valid = False
+                        reasons.append(f"Posición ya abierta en portafolio ({total_shares:.4f} unidades)")
+
+                # Validación de cupo por categoría de activo (stocks: 20, crypto: 5, forex: 5)
+                if is_valid:
+                    macro_group = "forex" if atype == "forex" else ("crypto" if atype == "crypto" or is_crypto_symbol(sym) else "stocks")
+                    open_in_group = sum(1 for s in self.risk_manager.positions.keys() if (
+                        (macro_group == "forex" and s in ASSETS.get("forex", [])) or
+                        (macro_group == "crypto" and (s in ASSETS.get("crypto", []) or is_crypto_symbol(s))) or
+                        (macro_group == "stocks" and s not in ASSETS.get("forex", []) and not is_crypto_symbol(s))
+                    ))
+                    max_in_group = RISK_CONFIG.get("max_positions_per_type", {}).get(macro_group, 5)
+                    if open_in_group >= max_in_group:
+                        is_valid = False
+                        reasons.append(f"Cupo máximo alcanzado para {macro_group.upper()} ({open_in_group}/{max_in_group} posiciones)")
+
+                # Validación de capital disponible
+                if is_valid:
+                    avail_cash = self.risk_manager.forex_capital if atype == "forex" else self.risk_manager.current_capital
+                    min_cost = CRYPTO_CONFIG.get("min_order_usd", 10.0) if macro_group == "crypto" else 10.0
+                    if avail_cash < min_cost:
+                        is_valid = False
+                        reasons.append(f"Capital líquido disponible insuficiente (${avail_cash:.2f} < ${min_cost:.2f})")
+
                 total_max_positions = sum(RISK_CONFIG.get("max_positions_per_type", {}).values())
-                if len(self.risk_manager.positions) >= total_max_positions:
+                if is_valid and len(self.risk_manager.positions) >= total_max_positions:
                     is_valid = False
                     reasons.append(f"Portfolio lleno ({len(self.risk_manager.positions)} posiciones globales)")
                 
@@ -1095,6 +1126,14 @@ class TradingBot:
                                                     )
                                         except Exception as e_close:
                                             logger.warning(f"Aviso al liquidar posición directa en Alpaca: {e_close}")
+                                            if self.telegram and not self.dry_run:
+                                                try:
+                                                    self.telegram.send_error(
+                                                        context=f"Alpaca Close Position ({reason}): {symbol}",
+                                                        error_msg=str(e_close)
+                                                    )
+                                                except Exception:
+                                                    pass
                                     else:
                                         limit_price_to_send = round_order_price(limit_price, is_crypto=is_crypto)
                                         logger.info(f"Enviando LIMIT ORDER a Alpaca: SELL {qty_final_sell} {alpaca_symbol} @ {limit_price_to_send:.4f}")
@@ -1444,6 +1483,17 @@ def mode_auto(dry_run: bool = False):
 
     now_utc = datetime.now(timezone.utc)
     state = load_state()
+
+    # Notificar inicio con nueva versión en Telegram si aplica
+    if bot.telegram and not dry_run and state.get("last_notified_version") != STRATEGY_VERSION:
+        bot.telegram.send_version_update_alert(
+            version=STRATEGY_VERSION,
+            strategy_name=STRATEGY_NAME,
+            details="Corrección en liquidación cripto Alpaca (404), histórico 1,000 velas 4H, desacople auditoría IA vs cupos y exención de venta por score en cripto."
+        )
+        state["last_notified_version"] = STRATEGY_VERSION
+        save_state(state)
+
     tasks = decide_tasks(now_utc, market_open, next_close, state)
     logger.info(
         f"🗓️ MODO AUTO{' [DRY-RUN]' if dry_run else ''} | Mercado acciones: {'ABIERTO' if market_open else 'CERRADO'} | "
