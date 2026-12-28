@@ -25,8 +25,8 @@ except ImportError:
 ASSETS = {
     # CRIPTOMONEDAS (Negociables en Alpaca y monitoreadas vía Binance/Alpaca)
     "crypto": [
-        "BTC-USD", "ETH-USD", "SOL-USD", "ADA-USD", "XRP-USD", "DOT-USD", "AVAX-USD", "LINK-USD",
-        "DOGE-USD", "LTC-USD", "BCH-USD", "UNI-USD", "AAVE-USD", "ARB-USD", "RENDER-USD", "SHIB-USD"
+        "BTC-USD", "ETH-USD", "SOL-USD", "ADA-USD", "XRP-USD", "AVAX-USD", "LINK-USD", "DOGE-USD",
+        "SHIB-USD", "ARB-USD", "RENDER-USD", "UNI-USD", "ONDO-USD", "PEPE-USD", "WIF-USD", "POL-USD"
     ],
     
     # ACCIONES TECH Y ETFs (AlphaVantage/Tiingo)
@@ -51,9 +51,12 @@ SCREENER_CONFIG = {
     },
     "min_dollar_volume": 5000000, # Filtro de liquidez: mínimo $5M USD volumen diario en institucional
     "watchlist": [
-        "CRGY", "FANG", "EOG", "OVV", "APA", "MTDR", 
-        "NVDA", "META", "AMZN", "MSFT", "GOOGL", "AR",
-        "BRZE", "GMAB", "ADT", "KPLT", "BMBL", "GDYN"
+        # Líderes Institucionales & Semiconductores
+        "NVDA", "META", "AMZN", "MSFT", "GOOGL", "AVGO", "TSM", "COST",
+        # Crecimiento, Ciberseguridad & AI Infrastructure
+        "PLTR", "CRWD", "COIN", "AMD", "VRT", "APP", "NOW",
+        # Energía y Materias Primas de Alta Liquidez
+        "FANG", "EOG"
     ]
 }
 

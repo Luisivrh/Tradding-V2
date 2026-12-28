@@ -155,7 +155,10 @@ class DynamicScreener:
             df = tables[4] # Indice de componentes suele ser la tabla 4
             return df['Ticker'].head(15).tolist() # Proxy temporal
         except Exception:
-            return ["AAPL", "MSFT", "COST", "LRCX", "V"] # Fallback
+            return [
+                "AVGO", "NVDA", "TSM", "PLTR", "NOW", "VRT", "APP", 
+                "CRWD", "COST", "LLY", "META", "AMZN", "MSFT", "AAPL", "NFLX"
+            ]
 
     def _get_institutional_momentum_proxy(self, count: int) -> List[str]:
         """
@@ -163,16 +166,22 @@ class DynamicScreener:
         Descarga historial reciente con Alpaca Batch Bars y filtra Precio > SMA50 ordenando por retorno.
         """
         pool = [
-            "AAPL", "MSFT", "NVDA", "AVGO", "META", "AMZN", "GOOGL", "NFLX", 
-            "JPM", "V", "MA", "UNH", "LLY", "JNJ", "ABBV", "MRK", "PG", "HD",
-            "XOM", "CVX", "COP", "EOG", "SLB", "CAT", "LIN", "GE", "HON",
-            "BA", "LMT", "RTX", "COST", "WMT", "KO", "PEP", "MCD", "TMO",
-            "DIS", "NKE", "SBUX", "PFE", "ABT", "DHR", "ISRG", "SYK",
-            "AMD", "INTC", "TXN", "QCOM", "AMAT", "MU", "ADI", "LRCX", "KLAC",
-            "CRM", "ORCL", "ADBE", "IBM", "NOW", "INTU", "UBER", "CSCO",
-            "GS", "BAC", "WFC", "C", "MS", "AXP", "BLK", "SCHW", "CB",
-            "UNP", "UPS", "GD", "NOC", "TDG", "WM", "TGT",
-            "VZ", "KMB", "MO", "GIS", "EL", "SYY", "CL", "MDLZ", "STZ"
+            # Mega-Caps & Software Líder
+            "AAPL", "MSFT", "NVDA", "AVGO", "META", "AMZN", "GOOGL", "NFLX",
+            "CRM", "ORCL", "ADBE", "NOW", "INTU", "UBER", "IBM",
+            # Semiconductores, Ciberseguridad & AI Infrastructure
+            "TSM", "AMD", "QCOM", "AMAT", "MU", "LRCX", "KLAC", "ADI", "TXN",
+            "ARM", "VRT", "SMCI", "DELL", "CRWD", "PANW", "NET", "PLTR", "COIN", "APP",
+            # Finanzas & Pagos Globales
+            "JPM", "V", "MA", "GS", "MS", "AXP", "BLK", "SCHW", "BAC", "WFC",
+            # Salud & Biotecnología
+            "LLY", "UNH", "ABBV", "ISRG", "TMO", "DHR", "MRK", "JNJ", "SYK",
+            # Industria, Defensa & Aeroespacial
+            "CAT", "GE", "LIN", "LMT", "RTX", "GD", "NOC", "TDG", "HON", "BA",
+            # Consumo Fuerte & Retail
+            "COST", "WMT", "HD", "MCD", "DIS",
+            # Energía & Infraestructura
+            "XOM", "CVX", "COP", "EOG", "FANG", "SLB"
         ]
         # Quitar duplicados preservando orden
         pool = list(dict.fromkeys(pool))
