@@ -126,19 +126,54 @@ class TelegramNotifier:
         )
         return self.send_message(msg)
 
-    def send_buy_alert(self, symbol: str, asset_type: str, price: float, qty: float, cost: float, score: float, atr: float, spread: float, reason: str, is_real: bool):
+    def send_buy_alert(
+        self,
+        symbol: str,
+        asset_type: str = "crypto",
+        price: float = 0.0,
+        qty: float = 0.0,
+        cost: float = 0.0,
+        score: float = 0.0,
+        atr: float = 0.0,
+        spread: float = 0.0,
+        reason: str = "COMPRA",
+        is_real: bool = True,
+        entry_price: Optional[float] = None,
+        stop_loss: Optional[float] = None,
+        take_profit: Optional[float] = None,
+        **kwargs
+    ):
         """Formatea y envía una alerta de COMPRA detallada."""
+        if entry_price is not None and price == 0.0:
+            price = float(entry_price)
+        if "entry_price" in kwargs and price == 0.0:
+            price = float(kwargs["entry_price"])
+        if cost == 0.0 and price > 0 and qty > 0:
+            cost = price * qty
+
         tipo_ejecucion = "🟢 REAL/PAPER (Limit Order)" if is_real else "🟡 SIMULACION INTERNA"
         hora = datetime.now().strftime('%H:%M:%S')
-        
+
+        # Formateo de precio dinámico para micro-criptos
+        p_str = f"{price:.8f}".rstrip("0").rstrip(".") if price < 0.0001 else f"{price:.4f}"
+
+        stops_txt = ""
+        if stop_loss and stop_loss > 0:
+            sl_str = f"{stop_loss:.8f}".rstrip("0").rstrip(".") if stop_loss < 0.0001 else f"{stop_loss:.4f}"
+            stops_txt += f"<b>Stop Loss:</b> ${sl_str}\n"
+        if take_profit and take_profit > 0:
+            tp_str = f"{take_profit:.8f}".rstrip("0").rstrip(".") if take_profit < 0.0001 else f"{take_profit:.4f}"
+            stops_txt += f"<b>Take Profit:</b> ${tp_str}\n"
+
         msg = (
             f"✅ <b>NUEVA POSICIÓN: COMPRA</b>\n\n"
             f"<b>Ticker:</b> {symbol}\n"
             f"<b>Tipo:</b> {asset_type.upper()}\n"
-            f"<b>Precio Entrada:</b> ${price:.4f}\n"
-            f"<b>Cantidad:</b> {qty:.4f}\n"
+            f"<b>Precio Entrada:</b> ${p_str}\n"
+            f"<b>Cantidad:</b> {qty:.6f}\n"
             f"<b>Inversión:</b> ${cost:.2f}\n"
             f"<b>Score Bot:</b> {score:.2f}/10\n"
+            f"{stops_txt}"
             f"<b>Motivo:</b> {reason}\n"
             f"<b>ATR:</b> ${atr:.4f}\n"
             f"<b>Spread:</b> {spread*100:.2f}%\n"
