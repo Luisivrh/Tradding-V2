@@ -104,10 +104,20 @@ class OrderManager:
         Los stops de protección se ignoran por defecto: no deben bloquear una venta del bot
         (el bot los cancela antes de vender).
         """
+        from config import BROKERS_CONFIG, ASSETS
+        from pricing_utils import is_crypto_symbol
+        is_binance_active = bool(
+            BROKERS_CONFIG.get("binance", {}).get("enabled", False)
+            and (BROKERS_CONFIG.get("binance", {}).get("api_key") or os.environ.get("BINANCE_API_KEY"))
+        )
+
         for o in self.pending_orders.values():
             if o.get("symbol") != symbol:
                 continue
             if not include_protective and o.get("kind") == KIND_PROTECTIVE_STOP:
+                continue
+            # Si Binance está activo, ignorar órdenes pendientes de Alpaca Paper para cripto
+            if is_binance_active and (is_crypto_symbol(symbol) or symbol in ASSETS.get("crypto", [])) and o.get("broker", "alpaca") != "binance":
                 continue
             if side is None or o.get("side") == side.upper():
                 return True
@@ -141,10 +151,23 @@ class OrderManager:
         summary = {"filled": [], "canceled": [], "pending": []}
         orders_to_remove = []
 
+        from config import BROKERS_CONFIG, ASSETS
+        from pricing_utils import is_crypto_symbol
+        is_binance_active = bool(
+            BROKERS_CONFIG.get("binance", {}).get("enabled", False)
+            and (BROKERS_CONFIG.get("binance", {}).get("api_key") or os.environ.get("BINANCE_API_KEY"))
+        )
+
         logger.info(f"🔄 Reconciliando {len(self.pending_orders)} órdenes pendientes con Alpaca...")
 
         for order_id, order_info in list(self.pending_orders.items()):
             try:
+                symbol = order_info.get("symbol", "")
+                if is_binance_active and (is_crypto_symbol(symbol) or symbol in ASSETS.get("crypto", [])) and order_info.get("broker", "alpaca") != "binance":
+                    logger.info(f"🧹 Descartando orden pendiente previa de Alpaca Paper para cripto: {symbol} ({order_id})")
+                    orders_to_remove.append(order_id)
+                    continue
+
                 alpaca_order = alpaca_client.get_order_by_id(order_id)
                 status = str(alpaca_order.status).lower()
                 symbol = order_info["symbol"]

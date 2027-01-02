@@ -372,9 +372,14 @@ class RiskManager:
                     if (is_crypto_symbol(sym) or sym in ASSETS.get("crypto", []))
                     and all(getattr(p, 'broker', 'alpaca') == 'alpaca' for p in p_list)
                 ]
-                for sym in alpaca_crypto_syms:
-                    logger.info(f"🧹 Desvinculando posición cripto de Alpaca Paper (gestionada en Binance): {sym}")
-                    del self.positions[sym]
+                if alpaca_crypto_syms:
+                    for sym in alpaca_crypto_syms:
+                        logger.info(f"🧹 Desvinculando posición cripto de Alpaca Paper (gestionada en Binance): {sym}")
+                        del self.positions[sym]
+                    # Recalibrar baseline diario con el nuevo equity sin posiciones paper cripto
+                    new_equity = self.get_total_portfolio_value(is_forex=False)
+                    self.daily_baseline_equity = new_equity
+                    logger.info(f"🔄 Recalibrado baseline de equity para Circuit Breaker: ${new_equity:,.2f}")
                 
             self.save_portfolio()
             
@@ -457,11 +462,19 @@ class RiskManager:
 
     def can_open_position(self, symbol: str, price: float, spread_pct: float, asset_type: str) -> bool:
         """Reglas de filtrado anti-amnesia, liquidez, sector y freno de emergencia."""
-        # [CIRCUIT BREAKER] Freno de emergencia por pérdidas intradía o semanales
-        tripped, cb_reason = self.check_circuit_breaker()
-        if tripped:
-            logger.warning(f"[{symbol}] Rechazado por Circuit Breaker: {cb_reason}")
-            return False
+        from config import BROKERS_CONFIG
+        is_binance_active = bool(
+            BROKERS_CONFIG.get("binance", {}).get("enabled", False)
+            and (BROKERS_CONFIG.get("binance", {}).get("api_key") or os.environ.get("BINANCE_API_KEY"))
+            and not getattr(self, "in_memory", False)
+        )
+
+        # [CIRCUIT BREAKER] Freno de emergencia por pérdidas intradía o semanales (solo aplica a acciones de Alpaca)
+        if not (asset_type == "crypto" and is_binance_active):
+            tripped, cb_reason = self.check_circuit_breaker()
+            if tripped:
+                logger.warning(f"[{symbol}] Rechazado por Circuit Breaker: {cb_reason}")
+                return False
 
         rules = MICROSTRUCTURE_CONFIG[asset_type]
         
