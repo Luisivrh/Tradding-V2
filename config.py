@@ -82,7 +82,8 @@ CRYPTO_CONFIG = {
     "dip_max_rsi": 32.0,             # RSI para calificar sobreventa en cripto
     "dip_bb_tolerance": 1.08,        # Margen sobre banda inferior (+8% por mayor volatilidad)
     "scan_interval_hours": 4,        # Escanear compras de cripto cada 4 horas en modo auto
-    "min_order_usd": 10.0,           # Mínimo nocional exigido por Alpaca para cripto ($10 USD)
+    "min_order_usd": 10.0,           # Mínimo nocional exigido por Binance ($10 USD)
+    "dynamic_sizing": True,          # Asignación 100% dinámica según saldo disponible en Binance (sin quemar montos fijos)
     "max_buys_per_scan": 3,          # Máximo de compras de cripto por escaneo (evita sobreexposición)
 
     # Ratchet Trailing Stop dinámico (Protección de Ganancias Cripto por Fases)
@@ -357,10 +358,13 @@ BACKTEST_CONFIG = {
 }
 
 # ==========================================
-# LOGGING Y ALERTAS
+# LOGGING Y ALERTAS (ARCHIVOS MENSUALES)
 # ==========================================
 LOGGING_CONFIG = {
-    "log_file": "trading_bot.log",
+    "log_dir": os.environ.get("LOGS_DIR", "logs"),
+    "log_prefix": "trading",
+    "log_file": "logs/trading.log",  # Compatibilidad y fallback
+    "monthly_logs": True,            # True para crear archivos separados por mes (ej: logs/trading_2027_01.log)
     "log_level": "INFO",
     "console_output": True,
     "save_daily_report": False,
@@ -374,18 +378,30 @@ TIINGO_API_KEY = os.environ.get("TIINGO_API_KEY")
 NEWSAPI_KEY = os.environ.get("NEWSAPI_KEY")
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+BINANCE_API_KEY = os.environ.get("BINANCE_API_KEY", "")
+BINANCE_SECRET_KEY = os.environ.get("BINANCE_SECRET_KEY", "")
 
 # ==========================================
-# BROKERS (PAPER TRADING / REAL)
+# BROKERS (ARQUITECTURA HÍBRIDA: BINANCE REAL / ALPACA PAPER)
 # ==========================================
 BROKERS_CONFIG = {
     "live_trading_enabled": True,  # CAMBIA A TRUE PARA ENVIAR ORDENES REALES/PAPER
 
-    # ALPACA (Para Acciones y Criptos - Paper Trading recomendado)
+    # ALPACA (Para Acciones y ETFs - Simulación / Paper Trading)
     "alpaca": {
         "api_key": os.environ.get("ALPACA_API_KEY", ""),
         "secret_key": os.environ.get("ALPACA_SECRET_KEY", ""),
         "paper": True, # True para usar https://paper-api.alpaca.markets
+    },
+
+    # BINANCE (Para Criptomonedas - Operativa en Real Spot con USDT)
+    "binance": {
+        "api_key": os.environ.get("BINANCE_API_KEY", ""),
+        "secret_key": os.environ.get("BINANCE_SECRET_KEY", ""),
+        "testnet": os.environ.get("BINANCE_TESTNET", "false").lower() == "true",
+        "enabled": True,
+        # Símbolos activos en Binance. Lista vacía [] = todo el catálogo en ASSETS["crypto"] (BTC, ETH, altcoins, memecoins)
+        "target_symbols": [],
     }
 }
 

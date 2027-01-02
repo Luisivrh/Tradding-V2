@@ -178,6 +178,26 @@ class TestTelegramAlerts(unittest.TestCase):
         self.assertIn("DOT-USD", call_kwargs["context"])
         self.assertIn("Not Found (404)", call_kwargs["error_msg"])
 
+    def test_send_summary_escapes_html_entities(self):
+        bot = TelegramNotifier()
+        with patch.object(bot, "send_message", return_value=True) as mock_send:
+            bot.send_summary(
+                detected=5,
+                executed=1,
+                capital=50000.0,
+                config_details={"ia_enabled": True, "live_trading": True, "buy_threshold": 7.0, "total_assets": 20},
+                evaluations=["Score > 7.0 detectado", "PEPE < $0.0001 (RSI < 15)"],
+                validations=["Validacion: Price > SMA200 & Score > 7.5"],
+                portfolio_summary="Portafolio: Capital < $100K & 3 posiciones"
+            )
+            self.assertTrue(mock_send.called)
+            msg = mock_send.call_args[0][0]
+            self.assertIn("&gt;", msg)
+            self.assertIn("&lt;", msg)
+            self.assertIn("&amp;", msg)
+            self.assertNotIn("< 15", msg)
+            self.assertNotIn("< $0.0001", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

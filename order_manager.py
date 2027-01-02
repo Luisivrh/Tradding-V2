@@ -88,7 +88,8 @@ class OrderManager:
             "partially_filled_qty": 0.0
         }
         self.save_state()
-        price_txt = f"stop ${stop_price:.4f}" if kind == KIND_PROTECTIVE_STOP else f"@ ${limit_price:.4f}"
+        price_fmt = f"{limit_price:.8f}".rstrip("0").rstrip(".") if limit_price < 0.0001 else f"{limit_price:.4f}"
+        price_txt = f"stop ${stop_price:.4f}" if kind == KIND_PROTECTIVE_STOP else f"@ ${price_fmt}"
         logger.info(f"📋 Orden {order_id} ({kind} {side} {qty} {symbol} {price_txt}) registrada en pendientes.")
 
     def remove_order(self, order_id: str):

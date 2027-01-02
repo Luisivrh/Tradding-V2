@@ -64,23 +64,33 @@ try:
 except ImportError:
     pass
 
+from logging_utils import MonthlyFileHandler
+
 # ==========================================
-# CONFIGURAR LOGGING
+# CONFIGURAR LOGGING (ARCHIVOS MENSUALES)
 # ==========================================
 
 def setup_logging():
-    """Configura logging a archivo y consola."""
+    """Configura logging particionado por mes a archivo y consola."""
     log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
     
+    log_dir = LOGGING_CONFIG.get("log_dir", "logs")
+    log_prefix = LOGGING_CONFIG.get("log_prefix", "trading")
+    use_monthly = LOGGING_CONFIG.get("monthly_logs", True)
+
+    if use_monthly:
+        file_handler = MonthlyFileHandler(log_dir=log_dir, prefix=log_prefix, encoding='utf-8')
+    else:
+        file_handler = logging.FileHandler(LOGGING_CONFIG.get("log_file", "logs/trading.log"), encoding='utf-8')
+
+    handlers = [file_handler]
+    if LOGGING_CONFIG.get("console_output", True):
+        handlers.append(logging.StreamHandler(sys.stdout))
+
     logging.basicConfig(
-        level=LOGGING_CONFIG["log_level"],
+        level=LOGGING_CONFIG.get("log_level", "INFO"),
         format=log_format,
-        handlers=[
-            logging.FileHandler(LOGGING_CONFIG["log_file"], encoding='utf-8'),
-            logging.StreamHandler(sys.stdout)
-        ] if LOGGING_CONFIG["console_output"] else [
-            logging.FileHandler(LOGGING_CONFIG["log_file"], encoding='utf-8')
-        ]
+        handlers=handlers
     )
     
     return logging.getLogger(__name__)
@@ -150,9 +160,29 @@ class TradingBot:
                     self.stop_manager = ProtectiveStopManager(
                         self.alpaca_client, self.order_manager, self.risk_manager, self.telegram
                     )
+
+                # Binance Spot (Arquitectura híbrida: Cripto en Binance con dinero real)
+                self.binance_client = None
+                binance_cfg = BROKERS_CONFIG.get("binance", {})
+                if binance_cfg.get("enabled", False):
+                    try:
+                        from binance_client import BinanceClient
+                        self.binance_client = BinanceClient(
+                            api_key=binance_cfg.get("api_key"),
+                            secret_key=binance_cfg.get("secret_key"),
+                            testnet=binance_cfg.get("testnet", False)
+                        )
+                        if self.binance_client.is_ready():
+                            free_usdt = self.binance_client.get_usdt_balance()
+                            logger.info(f"[OK] Binance Spot conectado. Balance USDT disponible: ${free_usdt:,.2f}")
+                    except Exception as e_binance:
+                        logger.warning(f"Aviso conectando a Binance: {e_binance}")
+                        self.binance_client = None
             except Exception as e:
                 logger.error(f"Error conectando a Brokers: {e}")
                 self.live_trading = False
+        else:
+            self.binance_client = None
     
     def scan_market(self, groups: Optional[Set[str]] = None) -> List[Dict]:
         """
@@ -414,21 +444,25 @@ class TradingBot:
         """Registra análisis técnico de un símbolo."""
         tech_score = details.get("total", 0.0)  # El score técnico antes de la ponderación
         ai_score = details.get("ai_score", 0.0)
+        p_val = details.get("price", 0.0)
+        price_str = f"${p_val:.8f}".rstrip("0").rstrip(".") if p_val < 0.01 else f"${p_val:.2f}"
         
         logger.info(
-            f"[{symbol:8}] Precio: ${details['price']:.2f} | "
+            f"[{symbol:8}] Precio: {price_str} | "
             f"Tech Score: {tech_score:.1f} | IA Score: {ai_score:.1f} | Final: {score:.2f} "
             f"-> RSI: {details['rsi']:.1f}"
         )
     
     def _log_signal(self, opportunity: Dict):
         """Registra una señal detectada."""
+        cp_val = opportunity.get("current_price", 0.0)
+        cp_str = f"${cp_val:.8f}".rstrip("0").rstrip(".") if cp_val < 0.01 else f"${cp_val:.2f}"
         logger.warning(
             f"\n🚨 SEÑAL DETECTADA:\n"
             f"   Símbolo: {opportunity['symbol']}\n"
             f"   Tipo: {opportunity['signal_type']}\n"
             f"   Score: {opportunity['score']:.2f}/10\n"
-            f"   Precio: ${opportunity['current_price']:.2f}\n"
+            f"   Precio: {cp_str}\n"
         )
     def validate_signals_with_context(self, opportunities: List[Dict]) -> List[Dict]:
         """
@@ -854,7 +888,117 @@ class TradingBot:
 
                     limit_price_to_send = round_order_price(execution_price, is_crypto=is_crypto)
 
-                    # [FASE 0] En Live Trading con Alpaca:
+                    # [ARQUITECTURA HÍBRIDA] Enrutamiento a Binance Spot para Criptoactivos con Dinero Real
+                    binance_cfg = BROKERS_CONFIG.get("binance", {})
+                    target_syms = binance_cfg.get("target_symbols", [])
+                    is_binance_target = (not target_syms or symbol in target_syms)
+                    use_binance = (
+                        is_crypto
+                        and self.binance_client is not None
+                        and self.binance_client.is_ready()
+                        and is_binance_target
+                    )
+
+                    if self.live_trading and use_binance:
+                        try:
+                            from config import CRYPTO_CONFIG
+                            min_crypto_usd = CRYPTO_CONFIG.get("min_order_usd", 10.0)
+                            free_usdt = self.binance_client.get_usdt_balance()
+
+                            if free_usdt < min_crypto_usd:
+                                logger.warning(
+                                    f"[{symbol}] Saldo insuficiente en Binance Spot: requiere al menos ${min_crypto_usd:.2f} USDT, "
+                                    f"disponible ${free_usdt:.2f} USDT. Orden omitida."
+                                )
+                                continue
+
+                            # [ASIGNACIÓN DINÁMICA] Calcular cupos restantes de cripto en portafolio
+                            max_crypto_positions = RISK_CONFIG.get("max_positions_per_type", {}).get("crypto", 5)
+                            current_crypto_positions = sum(
+                                1 for sym, p_list in self.risk_manager.positions.items()
+                                if (is_crypto_symbol(sym) or sym in ASSETS.get("crypto", []))
+                                and any(getattr(p, "broker", "alpaca") == "binance" for p in p_list)
+                            )
+                            remaining_slots = max(1, max_crypto_positions - current_crypto_positions)
+
+                            # Determinar cuántas posiciones de mínimo $10 USDT caben en el saldo actual
+                            max_affordable_slots = max(1, int(free_usdt // min_crypto_usd))
+                            effective_slots = min(remaining_slots, max_affordable_slots)
+
+                            # Dividir el saldo disponible dinámicamente entre los cupos efectivos (0.5% buffer para fees)
+                            usable_usdt = free_usdt * 0.995
+                            order_usd = usable_usdt / effective_slots
+
+                            # Garantizar que no sea menor al mínimo de Binance ni exceda el saldo libre
+                            order_usd = max(min_crypto_usd, min(order_usd, usable_usdt))
+                            if order_usd > free_usdt:
+                                order_usd = free_usdt
+
+                            if order_usd < min_crypto_usd:
+                                logger.warning(
+                                    f"[{symbol}] Monto calculado (${order_usd:.2f} USDT) menor al mínimo requerido (${min_crypto_usd:.2f} USDT). Orden omitida."
+                                )
+                                continue
+
+                            logger.info(
+                                f"💰 [BINANCE ASIGNACIÓN DINÁMICA] Saldo libre: ${free_usdt:.2f} USDT | "
+                                f"Cupos: {effective_slots} | Ticket asignado a {symbol}: ${order_usd:.2f} USDT"
+                            )
+
+                            qty_binance_raw = order_usd / execution_price
+                            market_sym = self.binance_client.to_binance_symbol(symbol)
+                            qty_final_bin = self.binance_client.format_amount(market_sym, qty_binance_raw)
+
+                            b_order = self.binance_client.submit_buy_order(symbol, qty_final_bin, limit_price_to_send)
+                            filled_p = float(b_order.get("price") or b_order.get("average") or limit_price_to_send)
+                            filled_q = float(b_order.get("filled") or b_order.get("amount") or qty_final_bin)
+
+                            position = self.risk_manager.open_position(
+                                symbol=symbol,
+                                price=filled_p,
+                                side="BUY",
+                                atr=atr,
+                                spread_pct=spread_pct,
+                                score=score,
+                                entry_date=str(datetime.now()),
+                                forced_quantity=filled_q,
+                                broker="binance"
+                            )
+                            executed_trades.append({
+                                "timestamp": datetime.now(),
+                                "symbol": symbol,
+                                "action": "BUY",
+                                "price": filled_p,
+                                "quantity": filled_q,
+                                "status": "REAL (Binance Spot)"
+                            })
+                            if self.telegram and not self.dry_run:
+                                self.telegram.send_buy_alert(
+                                    symbol=symbol,
+                                    asset_type=asset_type,
+                                    entry_price=filled_p,
+                                    qty=filled_q,
+                                    stop_loss=position.stop_loss if position else 0.0,
+                                    take_profit=position.take_profit if position else 0.0,
+                                    reason=f"BINANCE_{trade_reason}",
+                                    atr=atr,
+                                    spread=spread_pct,
+                                    score=score
+                                )
+                            continue
+                        except Exception as e_bin:
+                            logger.error(f"Error ejecutando compra en Binance para {symbol}: {e_bin}")
+                            if self.telegram and not self.dry_run:
+                                try:
+                                    self.telegram.send_error(
+                                        context=f"Binance BUY {symbol}",
+                                        error_msg=str(e_bin)
+                                    )
+                                except Exception:
+                                    pass
+                            continue
+
+                    # [FASE 0] En Live Trading con Alpaca (Acciones o Fallback):
                     # NO abrimos la posición localmente aquí. Se envía la orden a Alpaca:
                     # - Si llena inmediatamente (fill), se registra de inmediato.
                     # - Si queda pendiente, se guarda en pending_orders.json para reconciliación.
@@ -870,7 +1014,8 @@ class TradingBot:
                             alpaca_symbol = symbol.replace("-USD", "/USD") if "-USD" in symbol else symbol
                             client_order_id = f"TR2_BUY_{symbol.replace('/', '_').replace('-', '_')}_{datetime.now().strftime('%Y%m%d%H%M%S')}"
 
-                            logger.info(f"Enviando LIMIT ORDER a Alpaca: BUY {qty_final} {alpaca_symbol} @ {limit_price_to_send:.4f}")
+                            price_fmt = f"{limit_price_to_send:.8f}".rstrip("0").rstrip(".") if limit_price_to_send < 0.0001 else f"{limit_price_to_send:.4f}"
+                            logger.info(f"Enviando LIMIT ORDER a Alpaca: BUY {qty_final} {alpaca_symbol} @ {price_fmt}")
 
                             limit_order_data = LimitOrderRequest(
                                 symbol=alpaca_symbol,
@@ -1017,7 +1162,64 @@ class TradingBot:
                         
                         # Fix para Alpaca: No enviar decimales en acciones
                         qty_final_sell = float(total_qty_to_sell) if is_crypto else float(math.floor(total_qty_to_sell))
-                        
+
+                        # [ARQUITECTURA HÍBRIDA] Si la posición pertenece a Binance, liquidarla en Binance Spot
+                        is_binance_pos = any(getattr(p, 'broker', 'alpaca') == 'binance' for p in pos_list)
+                        if self.live_trading and is_binance_pos and self.binance_client and self.binance_client.is_ready():
+                            try:
+                                logger.info(f"Liquidando posición en Binance Spot para {symbol} (Qty={total_qty_to_sell})...")
+                                use_market = "STOP" in reason or "TAKE_PROFIT" in reason or "MAX_TIME" in reason
+                                p_limit = None if use_market else limit_price
+                                b_sell = self.binance_client.submit_sell_order(symbol, total_qty_to_sell, limit_price=p_limit)
+                                filled_p = float(b_sell.get("price") or b_sell.get("average") or limit_price)
+                                pnl = self.risk_manager.close_position(
+                                    symbol=symbol,
+                                    price=filled_p,
+                                    reason=reason,
+                                    exit_date=str(datetime.now()),
+                                    exit_atr=atr,
+                                    exit_spread=spread_pct,
+                                    forced_quantity=total_qty_to_sell
+                                )
+                                executed_trades.append({
+                                    "timestamp": datetime.now(),
+                                    "symbol": symbol,
+                                    "action": "SELL",
+                                    "price": filled_p,
+                                    "quantity": total_qty_to_sell,
+                                    "status": "REAL (Binance Spot)"
+                                })
+                                cost_basis = avg_entry * total_qty_to_sell
+                                pnl_pct = pnl / cost_basis if cost_basis > 0 else 0
+                                dt_in = parse_iso_datetime(pos_list[0].entry_date, default=datetime.now())
+                                hold_time = max(0.0, (datetime.now() - dt_in).total_seconds() / 3600.0)
+                                if not self.dry_run:
+                                    self.telegram.send_sell_alert(
+                                        symbol=symbol,
+                                        entry_price=avg_entry,
+                                        exit_price=filled_p,
+                                        qty=total_qty_to_sell,
+                                        pnl=pnl,
+                                        pnl_pct=pnl_pct,
+                                        hold_time=hold_time,
+                                        reason=f"BINANCE_{reason}",
+                                        atr=atr,
+                                        spread=spread_pct,
+                                        is_real=True
+                                    )
+                                continue
+                            except Exception as e_bin_sell:
+                                logger.error(f"Error liquidando posición en Binance para {symbol}: {e_bin_sell}")
+                                if self.telegram and not self.dry_run:
+                                    try:
+                                        self.telegram.send_error(
+                                            context=f"Binance Close Position ({reason}): {symbol}",
+                                            error_msg=str(e_bin_sell)
+                                        )
+                                    except Exception:
+                                        pass
+                                continue
+
                         # [FASE 0] Desacoplamiento de venta:
                         # En Live Trading, solo llamamos close_position() si la orden se llena inmediatamente (fill).
                         # Si queda pendiente o se envía con close_position asíncrono, se guarda en order_manager.
@@ -1136,7 +1338,8 @@ class TradingBot:
                                                     pass
                                     else:
                                         limit_price_to_send = round_order_price(limit_price, is_crypto=is_crypto)
-                                        logger.info(f"Enviando LIMIT ORDER a Alpaca: SELL {qty_final_sell} {alpaca_symbol} @ {limit_price_to_send:.4f}")
+                                        price_fmt = f"{limit_price_to_send:.8f}".rstrip("0").rstrip(".") if limit_price_to_send < 0.0001 else f"{limit_price_to_send:.4f}"
+                                        logger.info(f"Enviando LIMIT ORDER a Alpaca: SELL {qty_final_sell} {alpaca_symbol} @ {price_fmt}")
                                         order_data = LimitOrderRequest(
                                             symbol=alpaca_symbol,
                                             qty=qty_final_sell,
@@ -1318,7 +1521,9 @@ class TradingBot:
         if self.trades_executed:
             print(f"\n✅ Trades Ejecutados en Broker: {len(self.trades_executed)}")
             for trade in self.trades_executed:
-                print(f"   • {trade['symbol']:8} - {trade['action']:4} @ ${trade['price']:.2f}")
+                tp_val = trade['price']
+                tp_str = f"${tp_val:.8f}".rstrip("0").rstrip(".") if tp_val < 0.01 else f"${tp_val:.2f}"
+                print(f"   • {trade['symbol']:8} - {trade['action']:4} @ {tp_str}")
         else:
             print("\n✅ Trades Ejecutados en Broker: 0")
         

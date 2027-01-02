@@ -40,6 +40,7 @@ class Position:
     last_known_price: float = 0.0
     entry_score: float = 0.0
     ratchet_stage: str = ""
+    broker: str = "alpaca"
 
     def to_dict(self):
         return asdict(self)
@@ -343,7 +344,12 @@ class RiskManager:
                         p.lowest_price = min(p.lowest_price, current_price)
                 
             forex_symbols = ASSETS.get("forex", [])
-            symbols_to_remove = [sym for sym in self.positions.keys() if sym not in real_symbols and sym not in forex_symbols]
+            symbols_to_remove = [
+                sym for sym, p_list in self.positions.items()
+                if sym not in real_symbols
+                and sym not in forex_symbols
+                and not any(getattr(p, 'broker', 'alpaca') == 'binance' for p in p_list)
+            ]
                     
             for sym in symbols_to_remove:
                 del self.positions[sym]
@@ -489,7 +495,7 @@ class RiskManager:
 
         return True
 
-    def open_position(self, symbol: str, price: float, side: str, atr: float, spread_pct: float, score: float, entry_date: str, forced_quantity: Optional[float] = None, bypass_filters: bool = False) -> Optional[Position]:
+    def open_position(self, symbol: str, price: float, side: str, atr: float, spread_pct: float, score: float, entry_date: str, forced_quantity: Optional[float] = None, bypass_filters: bool = False, broker: str = "alpaca") -> Optional[Position]:
         """Abre posición usando reglas ATR y Límites Estrictos."""
         
         asset_type = self.categorize_asset(symbol, price)
@@ -541,7 +547,8 @@ class RiskManager:
             last_known_price=price,
             atr_at_entry=safe_atr,
             spread_at_entry=spread_pct,
-            entry_score=score
+            entry_score=score,
+            broker=broker
         )
         
         if symbol not in self.positions:

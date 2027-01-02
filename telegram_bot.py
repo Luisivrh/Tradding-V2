@@ -212,13 +212,16 @@ class TelegramNotifier:
         max_items = 40
         if evaluations and len(evaluations) > max_items:
             evaluations = evaluations[:max_items] + [f"... y {len(evaluations)-max_items} más ocultos."]
-        evals_text = "\n".join(evaluations) if evaluations else "Sin datos procesados."
+        evals_text = html.escape("\n".join(evaluations)) if evaluations else "Sin datos procesados."
         
         vals_text = ""
         if validations:
             if len(validations) > max_items:
                 validations = validations[:max_items] + [f"... y {len(validations)-max_items} más ocultos."]
-            vals_text = "<b>Validaciones:</b>\n<pre>" + "\n".join(validations) + "</pre>\n\n"
+            safe_vals = html.escape("\n".join(validations))
+            vals_text = "<b>Validaciones:</b>\n<pre>" + safe_vals + "</pre>\n\n"
+
+        safe_portfolio = html.escape(str(portfolio_summary))
 
         msg = (
             f"📊 <b>REPORTE DE ESCANEO COMPLETADO</b>\n"
@@ -237,6 +240,6 @@ class TelegramNotifier:
             f"<pre>{evals_text}</pre>\n\n"
             f"{vals_text}"
             f"<b>Estado del Portafolio:</b>\n"
-            f"<pre>{portfolio_summary}</pre>"
+            f"<pre>{safe_portfolio}</pre>"
         )
         self.send_message(msg)

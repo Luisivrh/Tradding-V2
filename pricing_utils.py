@@ -9,7 +9,8 @@ from decimal import Decimal, ROUND_HALF_UP
 def round_order_price(price: float, is_crypto: bool = False) -> float:
     """
     Formatea el precio límite según la regla SEC 612 (Sub-Penny) y requisitos de Alpaca:
-    - Cripto: 4 decimales.
+    - Cripto estándar (>= $0.0001): 4 decimales.
+    - Micro-cripto (< $0.0001, ej. PEPE, SHIB): hasta 8 decimales (mínimo > 0 para Alpaca).
     - Acciones con precio >= $1.00: 2 decimales ($0.01).
     - Acciones con precio < $1.00: 4 decimales ($0.0001).
     Usa Decimal(str(price)) para evitar artefactos de punto flotante binario.
@@ -18,7 +19,11 @@ def round_order_price(price: float, is_crypto: bool = False) -> float:
         return 0.0
     d = Decimal(str(price))
     if is_crypto:
-        return float(d.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+        if d >= Decimal("0.0001"):
+            return float(d.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+        else:
+            rounded = float(d.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP))
+            return rounded if rounded > 0 else float(d)
     if d >= Decimal("1.00"):
         return float(d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
     else:
@@ -61,7 +66,8 @@ def is_crypto_symbol(symbol: str) -> bool:
         return True
     if sym_clean.endswith("USD") and len(sym_clean) > 3:
         known_bases = {"BTC", "ETH", "SOL", "ADA", "XRP", "DOT", "AVAX", "LINK",
-                       "DOGE", "LTC", "BCH", "UNI", "AAVE", "ARB", "RENDER", "SHIB"}
+                       "DOGE", "LTC", "BCH", "UNI", "AAVE", "ARB", "RENDER", "SHIB",
+                       "PEPE", "ONDO", "WIF", "POL"}
         if sym_clean[:-3] in known_bases:
             return True
     return False

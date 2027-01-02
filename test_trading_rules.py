@@ -176,8 +176,14 @@ class TradingRulesValidationTest(unittest.TestCase):
         self.assertEqual(round_order_price(0.45625), 0.4563)
         self.assertEqual(round_order_price(0.0053), 0.0053)
         
-        # Criptomonedas permiten 4 decimales
+        # Criptomonedas estándar (>= $0.0001) permiten 4 decimales
         self.assertEqual(round_order_price(1.23456, is_crypto=True), 1.2346)
+        self.assertEqual(round_order_price(0.05214, is_crypto=True), 0.0521)
+        
+        # Micro-criptomonedas (< $0.0001 como PEPE, SHIB) permiten hasta 8 decimales y nunca devuelven 0.0 si price > 0
+        self.assertEqual(round_order_price(0.0000034567, is_crypto=True), 0.00000346)
+        self.assertEqual(round_order_price(0.00001234, is_crypto=True), 0.00001234)
+        self.assertGreater(round_order_price(0.00000345, is_crypto=True), 0.0)
         
         # Casos inválidos
         self.assertEqual(round_order_price(0.0), 0.0)
