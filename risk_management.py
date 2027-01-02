@@ -8,6 +8,7 @@ y protección del capital (con Memoria Persistente).
 
 import logging
 import json
+import os
 from pathlib import Path
 from dataclasses import dataclass, asdict
 from typing import Optional, Dict, List, Tuple
@@ -261,11 +262,21 @@ class RiskManager:
             real_positions = alpaca_client.get_all_positions()
             real_symbols = []
             
+            from config import BROKERS_CONFIG
+            is_binance_active = bool(
+                BROKERS_CONFIG.get("binance", {}).get("enabled", False)
+                and (BROKERS_CONFIG.get("binance", {}).get("api_key") or os.environ.get("BINANCE_API_KEY"))
+                and not getattr(self, "in_memory", False)
+            )
+
             logger.info("🔄 Sincronizando portafolio interno con Alpaca (SSOT)...")
             
             for pos in real_positions:
                 raw_sym = pos.symbol
                 if is_crypto_symbol(raw_sym):
+                    if is_binance_active:
+                        # [MODO HÍBRIDO] Si Binance está activo, ignorar criptos de Alpaca Paper
+                        continue
                     symbol = normalize_crypto_symbol(raw_sym)
                     # Si estaba guardada con el nombre sin normalizar (ej. DOGEUSD), migrar la clave
                     alt_keys = [raw_sym, raw_sym.replace("-", ""), raw_sym.replace("/", "")]
@@ -353,6 +364,17 @@ class RiskManager:
                     
             for sym in symbols_to_remove:
                 del self.positions[sym]
+
+            if is_binance_active:
+                # Desvincular posiciones cripto de Alpaca Paper para que no bloqueen los cupos reales de Binance
+                alpaca_crypto_syms = [
+                    sym for sym, p_list in self.positions.items()
+                    if (is_crypto_symbol(sym) or sym in ASSETS.get("crypto", []))
+                    and all(getattr(p, 'broker', 'alpaca') == 'alpaca' for p in p_list)
+                ]
+                for sym in alpaca_crypto_syms:
+                    logger.info(f"🧹 Desvinculando posición cripto de Alpaca Paper (gestionada en Binance): {sym}")
+                    del self.positions[sym]
                 
             self.save_portfolio()
             
@@ -466,12 +488,25 @@ class RiskManager:
                 return False
             
         # Contar por bloque general
+        from config import BROKERS_CONFIG
+        is_binance_active = bool(
+            BROKERS_CONFIG.get("binance", {}).get("enabled", False)
+            and (BROKERS_CONFIG.get("binance", {}).get("api_key") or os.environ.get("BINANCE_API_KEY"))
+            and not getattr(self, "in_memory", False)
+        )
+
         macro_group = "forex" if asset_type == "forex" else ("crypto" if asset_type == "crypto" else "stocks")
-        open_positions = sum(1 for sym in self.positions.keys() if (
-            (macro_group == "forex" and sym in ASSETS.get("forex", [])) or
-            (macro_group == "crypto" and sym in ASSETS.get("crypto", [])) or
-            (macro_group == "stocks" and sym not in ASSETS.get("forex", []) and sym not in ASSETS.get("crypto", []))
-        ))
+        if macro_group == "crypto" and is_binance_active:
+            open_positions = sum(1 for sym, p_list in self.positions.items() if (
+                (sym in ASSETS.get("crypto", []) or is_crypto_symbol(sym))
+                and any(getattr(p, 'broker', 'alpaca') == 'binance' for p in p_list)
+            ))
+        else:
+            open_positions = sum(1 for sym in self.positions.keys() if (
+                (macro_group == "forex" and sym in ASSETS.get("forex", [])) or
+                (macro_group == "crypto" and sym in ASSETS.get("crypto", [])) or
+                (macro_group == "stocks" and sym not in ASSETS.get("forex", []) and sym not in ASSETS.get("crypto", []))
+            ))
         
         max_limit = RISK_CONFIG.get("max_positions_per_type", {}).get(macro_group, 5)
         
@@ -480,6 +515,11 @@ class RiskManager:
             
         if symbol in self.positions and len(self.positions[symbol]) > 0:
             pos_list = self.positions[symbol]
+            if asset_type == "crypto" and is_binance_active:
+                pos_list = [p for p in pos_list if getattr(p, "broker", "alpaca") == "binance"]
+            if not pos_list:
+                return True
+
             # Si la posición acumulada es solo residuo (dust) menor a $100 o menos de 1 acción normal, permitir nueva compra
             total_shares = sum(p.quantity for p in pos_list)
             total_val = sum(p.quantity * price for p in pos_list)

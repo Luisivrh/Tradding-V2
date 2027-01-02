@@ -13,10 +13,20 @@ Uso:
 
 import os
 import sys
-from dotenv import load_dotenv
+from pathlib import Path
 
-# Cargar variables de entorno desde .env
-load_dotenv()
+# Cargar variables de entorno (con soporte nativo si no está instalada la librería python-dotenv)
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    env_file = Path(".env")
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip("'\""))
 
 
 def mask_key(key: str) -> str:

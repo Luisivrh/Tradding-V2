@@ -130,6 +130,7 @@ class TradingBot:
         # Configurar clientes de Brokers si está habilitado el Live Trading y NO es dry-run
         self.live_trading = BROKERS_CONFIG["live_trading_enabled"] and not self.dry_run
         self.alpaca_client = None
+        self.binance_client = None
         
         if self.dry_run:
             logger.info("🧪 MODO DRY-RUN ACTIVADO DESDE INICIALIZACIÓN: Portafolio en memoria, sin escribir archivos ni enviar órdenes.")
@@ -554,22 +555,39 @@ class TradingBot:
 
                 # Validación de posición ya existente en portafolio (evita recompras y alertas duplicadas)
                 sym = opp["symbol"]
+                from config import BROKERS_CONFIG
+                binance_cli = getattr(self, "binance_client", None)
+                is_binance_active = bool(
+                    BROKERS_CONFIG.get("binance", {}).get("enabled", False)
+                    and (BROKERS_CONFIG.get("binance", {}).get("api_key") or os.environ.get("BINANCE_API_KEY"))
+                    and not self.dry_run
+                )
+
                 if sym in self.risk_manager.positions and len(self.risk_manager.positions[sym]) > 0:
                     pos_list = self.risk_manager.positions[sym]
-                    total_shares = sum(p.quantity for p in pos_list)
-                    total_val = sum(p.quantity * opp.get("current_price", 0.0) for p in pos_list)
-                    if not (atype == "normal" and (total_shares < 1.0 or total_val < 100.0)):
-                        is_valid = False
-                        reasons.append(f"Posición ya abierta en portafolio ({total_shares:.4f} unidades)")
+                    if atype == "crypto" and is_binance_active:
+                        pos_list = [p for p in pos_list if getattr(p, "broker", "alpaca") == "binance"]
+                    if pos_list:
+                        total_shares = sum(p.quantity for p in pos_list)
+                        total_val = sum(p.quantity * opp.get("current_price", 0.0) for p in pos_list)
+                        if not (atype == "normal" and (total_shares < 1.0 or total_val < 100.0)):
+                            is_valid = False
+                            reasons.append(f"Posición ya abierta en portafolio ({total_shares:.4f} unidades)")
 
                 # Validación de cupo por categoría de activo (stocks: 20, crypto: 5, forex: 5)
                 if is_valid:
                     macro_group = "forex" if atype == "forex" else ("crypto" if atype == "crypto" or is_crypto_symbol(sym) else "stocks")
-                    open_in_group = sum(1 for s in self.risk_manager.positions.keys() if (
-                        (macro_group == "forex" and s in ASSETS.get("forex", [])) or
-                        (macro_group == "crypto" and (s in ASSETS.get("crypto", []) or is_crypto_symbol(s))) or
-                        (macro_group == "stocks" and s not in ASSETS.get("forex", []) and not is_crypto_symbol(s))
-                    ))
+                    if macro_group == "crypto" and is_binance_active:
+                        open_in_group = sum(1 for s, p_l in self.risk_manager.positions.items() if (
+                            (s in ASSETS.get("crypto", []) or is_crypto_symbol(s))
+                            and any(getattr(p, 'broker', 'alpaca') == 'binance' for p in p_l)
+                        ))
+                    else:
+                        open_in_group = sum(1 for s in self.risk_manager.positions.keys() if (
+                            (macro_group == "forex" and s in ASSETS.get("forex", [])) or
+                            (macro_group == "crypto" and (s in ASSETS.get("crypto", []) or is_crypto_symbol(s))) or
+                            (macro_group == "stocks" and s not in ASSETS.get("forex", []) and not is_crypto_symbol(s))
+                        ))
                     max_in_group = RISK_CONFIG.get("max_positions_per_type", {}).get(macro_group, 5)
                     if open_in_group >= max_in_group:
                         is_valid = False
@@ -577,7 +595,13 @@ class TradingBot:
 
                 # Validación de capital disponible
                 if is_valid:
-                    avail_cash = self.risk_manager.forex_capital if atype == "forex" else self.risk_manager.current_capital
+                    if macro_group == "crypto" and is_binance_active and binance_cli and binance_cli.is_ready():
+                        avail_cash = binance_cli.get_usdt_balance()
+                    elif atype == "forex":
+                        avail_cash = self.risk_manager.forex_capital
+                    else:
+                        avail_cash = self.risk_manager.current_capital
+
                     min_cost = CRYPTO_CONFIG.get("min_order_usd", 10.0) if macro_group == "crypto" else 10.0
                     if avail_cash < min_cost:
                         is_valid = False
