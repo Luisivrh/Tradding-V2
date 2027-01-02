@@ -40,16 +40,30 @@ class TestBinanceClient(unittest.TestCase):
         mock_exchange = MagicMock()
         mock_exchange.amount_to_precision.return_value = "0.005"
         mock_exchange.price_to_precision.return_value = "95000.00"
-        mock_exchange.create_limit_buy_order.return_value = {
+        mock_exchange.create_market_buy_order.return_value = {
             "id": "123456",
             "symbol": "BTC/USDT",
             "status": "closed",
             "price": 95000.00,
             "filled": 0.005
         }
+        mock_exchange.create_limit_buy_order.return_value = {
+            "id": "789012",
+            "symbol": "BTC/USDT",
+            "status": "open",
+            "price": 95000.00,
+            "filled": 0.0
+        }
         client = BinanceClient(api_key="key", secret_key="sec", exchange_instance=mock_exchange)
-        order = client.submit_buy_order("BTC-USD", 0.005, 95000.0)
-        self.assertEqual(order["id"], "123456")
+
+        # 1. Market buy (por defecto)
+        order_mkt = client.submit_buy_order("BTC-USD", 0.005)
+        self.assertEqual(order_mkt["id"], "123456")
+        mock_exchange.create_market_buy_order.assert_called_once_with("BTC/USDT", 0.005)
+
+        # 2. Limit buy explícito
+        order_lim = client.submit_buy_order("BTC-USD", 0.005, limit_price=95000.0, order_type="limit")
+        self.assertEqual(order_lim["id"], "789012")
         mock_exchange.create_limit_buy_order.assert_called_once_with("BTC/USDT", 0.005, 95000.0)
 
     def test_submit_sell_order_market_and_limit(self):

@@ -153,9 +153,17 @@ class BinanceClient:
         except Exception:
             return round(price, 4) if price >= 1.0 else round(price, 8)
 
-    def submit_buy_order(self, symbol: str, qty: float, limit_price: float) -> Dict[str, Any]:
+    def submit_buy_order(
+        self,
+        symbol: str,
+        qty: float,
+        limit_price: Optional[float] = None,
+        order_type: str = "market"
+    ) -> Dict[str, Any]:
         """
-        Envía una orden LIMIT BUY a Binance Spot.
+        Envía una orden de compra a Binance Spot.
+        Por defecto utiliza MARKET BUY para ejecución inmediata al 100% sin quedar en órdenes abiertas.
+        Si order_type es 'limit' y limit_price > 0, envía LIMIT BUY.
         """
         if not self.is_ready():
             raise RuntimeError("BinanceClient no está configurado con credenciales válidas.")
@@ -164,10 +172,14 @@ class BinanceClient:
         self.load_markets_safe()
 
         safe_qty = self.format_amount(market_symbol, qty)
-        safe_price = self.format_price(market_symbol, limit_price)
 
-        logger.info(f"Enviando orden LIMIT BUY a Binance: {safe_qty} {market_symbol} @ ${safe_price}")
-        return self.exchange.create_limit_buy_order(market_symbol, safe_qty, safe_price)
+        if order_type.lower() == "market" or not limit_price or limit_price <= 0:
+            logger.info(f"Enviando orden MARKET BUY a Binance: {safe_qty} {market_symbol}")
+            return self.exchange.create_market_buy_order(market_symbol, safe_qty)
+        else:
+            safe_price = self.format_price(market_symbol, limit_price)
+            logger.info(f"Enviando orden LIMIT BUY a Binance: {safe_qty} {market_symbol} @ ${safe_price}")
+            return self.exchange.create_limit_buy_order(market_symbol, safe_qty, safe_price)
 
     def submit_sell_order(self, symbol: str, qty: float, limit_price: Optional[float] = None) -> Dict[str, Any]:
         """

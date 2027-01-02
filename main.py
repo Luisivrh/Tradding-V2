@@ -973,7 +973,8 @@ class TradingBot:
                             market_sym = self.binance_client.to_binance_symbol(symbol)
                             qty_final_bin = self.binance_client.format_amount(market_sym, qty_binance_raw)
 
-                            b_order = self.binance_client.submit_buy_order(symbol, qty_final_bin, limit_price_to_send)
+                            # Enviar orden MARKET BUY a Binance para ejecución inmediata (sin esperas en órdenes abiertas)
+                            b_order = self.binance_client.submit_buy_order(symbol, qty_final_bin, limit_price=limit_price_to_send, order_type="market")
                             filled_p = float(b_order.get("price") or b_order.get("average") or limit_price_to_send)
                             filled_q = float(b_order.get("filled") or b_order.get("amount") or qty_final_bin)
 
@@ -994,7 +995,7 @@ class TradingBot:
                                 "action": "BUY",
                                 "price": filled_p,
                                 "quantity": filled_q,
-                                "status": "REAL (Binance Spot)"
+                                "status": "REAL (Binance Market)"
                             })
                             if self.telegram and not self.dry_run:
                                 self.telegram.send_buy_alert(
